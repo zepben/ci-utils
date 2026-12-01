@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.git import git
+from tests.support.git import git, init_repository
 from zep_dev.charts.metadata import ChartMetadata
 from zep_dev.charts.version import calculate_chart_version
 from zep_dev.development_environments import chart_sources as git_cache
@@ -12,6 +12,13 @@ from zep_dev.errors import ZepDevError
 
 @pytest.fixture
 def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A local bare remote reached through the production GitHub URLs.
+
+    Git rewrites every source repository's SSH URL to the bare remote with
+    `url.<base>.insteadOf`, as CI rewrites SSH to authenticated HTTPS. The cache
+    stores the unrewritten URL, so its origin check sees the production URL.
+    The test gitconfig also replaces the developer's own global configuration.
+    """
     remote = tmp_path / "remote.git"
     work = tmp_path / "work"
     git("init", "--bare", "--initial-branch=main", str(remote))
@@ -21,11 +28,40 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     git("-C", str(work), "commit", "-m", "initial")
     git("-C", str(work), "tag", "v1.2.3")
     git("-C", str(work), "push", "origin", "main", "--tags")
+    gitconfig = tmp_path / "gitconfig"
+    for name in git_cache.REPOSITORIES.values():
+        git(
+            "config",
+            "--file",
+            str(gitconfig),
+            "--add",
+            f"url.{remote}.insteadOf",
+            git_cache.GitCache.remote(name),
+        )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(
-        git_cache.GitCache, "remote", staticmethod(lambda _name: str(remote))
-    )
     return remote, work
+
+
+def test_cache_validates_stored_origin_not_rewritten_transport(
+    repository: tuple[Path, Path],
+) -> None:
+    cache = git_cache.GitCache()
+    repo = cache.ensure_repo("ewb")
+    stored = cache.git("config", "--local", "--get", "remote.origin.url", cwd=repo)
+    assert stored == cache.remote("energy-workbench-server")
+    assert cache.git("remote", "get-url", "origin", cwd=repo) != stored
+
+
+def test_cache_rejects_another_stored_repository_before_fetching(
+    repository: tuple[Path, Path], tmp_path: Path
+) -> None:
+    path = init_repository(git_cache.GitCache().root / "energy-workbench-server")
+    git("remote", "add", "origin", str(tmp_path / "missing.git"), cwd=path)
+
+    with pytest.raises(ZepDevError, match="unexpected origin"):
+        git_cache.GitCache().ensure_repo("ewb")
 
 
 def advance(work: Path, content: str) -> str:

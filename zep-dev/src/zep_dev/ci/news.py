@@ -1,7 +1,7 @@
 """Public pull request notes collected since the last snapshot bump."""
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from html import escape
 from itertools import pairwise
@@ -12,15 +12,13 @@ from urllib.parse import quote
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-from zep_dev.errors import ZepDevError
+from zep_dev.ci.snapshot_history import SnapshotHistory
 from zep_dev.infrastructure.execution import execute
 from zep_dev.infrastructure.github_api import GitHubAPI, PullRequest
 
 NEWS_FILE = Path("NEWS.md")
 NOTES_HEADING = "Upgrade notes"
 CHANGELOG_HEADING = "Change log entries"
-BUMP_SUBJECT = "Update snapshot "
-MAX_COMMITS = 100
 HEADER = (
     "# News\n\n"
     "Upgrade notes and change log entries for developers using this repository, newest first.\n"
@@ -54,55 +52,6 @@ class VersionSection:
 class NewsResult:
     content: str
     summary: str
-
-
-def unwritten_commits(log: Iterable[tuple[str, str]]) -> list[str]:
-    """First-parent commits, newest first, excluding the last bump commit."""
-    commits = []
-    for sha, subject in log:
-        if subject.startswith(BUMP_SUBJECT):
-            break
-        commits.append(sha)
-    return commits
-
-
-def read_commit_range() -> list[str]:
-    """Read a bounded first-parent range, stopping before the latest snapshot bump."""
-    shallow = execute(
-        "git",
-        "rev-parse",
-        "--is-shallow-repository",
-        capture_stdout=True,
-        skip_resolve=True,
-    ).stdout.strip()
-    if shallow == "true":
-        raise ZepDevError(
-            "NEWS requires complete Git history; use fetch-depth: 0 in checkout "
-            "or fetch the missing history before running this command"
-        )
-    output = execute(
-        "git",
-        "log",
-        "--first-parent",
-        f"--max-count={MAX_COMMITS + 1}",
-        "--format=%H%x1f%s",
-        "HEAD",
-        capture_stdout=True,
-        skip_resolve=True,
-    ).stdout
-    log = []
-    for line in output.split("\n"):
-        if not line:
-            continue
-        sha, _, subject = line.partition("\x1f")
-        log.append((sha, subject))
-    commits = unwritten_commits(log)
-    if len(commits) > MAX_COMMITS:
-        raise ZepDevError(
-            f"NEWS has more than {MAX_COMMITS} first-parent commits since the last "
-            "snapshot bump; refusing to publish an incomplete range"
-        )
-    return commits
 
 
 class Heading(NamedTuple):
@@ -228,12 +177,12 @@ def render_entry(version: str, pull: PullRequest) -> str:
         for name, content in categories.items():
             parts.extend([f"##### {name}", render_notes(content)])
 
-    heading = f"### [{markdown_text(pull.title)}]({pull.html_url})"
+    heading = f"### [{escape_markdown_text(pull.title)}]({pull.html_url})"
     destination = anchor_tag(entry_anchor(version, pull.number))
     return "\n\n".join([heading, destination, *parts])
 
 
-def markdown_text(text: str) -> str:
+def escape_markdown_text(text: str) -> str:
     """Keep titles such as '&amp;' literal rather than rendering them as '&'."""
     return MARKDOWN_PUNCTUATION.sub(r"\\\1", escape(text, quote=False))
 
@@ -252,7 +201,7 @@ def anchor_tag(anchor: str) -> str:
 
 def local_link(label: str, anchor: str) -> str:
     # IDs retain percent signs from version encoding, so links must encode them again.
-    return f"[{markdown_text(label)}](#{quote(anchor, safe='')})"
+    return f"[{escape_markdown_text(label)}](#{quote(anchor, safe='')})"
 
 
 def read_navigation_prefix(text: str, kind: str) -> str:
@@ -344,7 +293,7 @@ def render_version(section: VersionSection, newer: str | None) -> str:
         )
     return "\n\n".join(
         [
-            f"## {markdown_text(section.version)}",
+            f"## {escape_markdown_text(section.version)}",
             anchor_tag(version_anchor(section.version)),
             section.body,
             f"<!-- news:navigation:start -->\n{navigation}\n<!-- news:navigation:end -->",
@@ -373,6 +322,17 @@ def add_version(news: str, version: str, entries: list[str]) -> str:
     return render_news(introduction, (new_section, *versions))
 
 
+def validate_publication(version: str, repository: str) -> None:
+    """Refuse versions and repositories that cannot be written into Markdown or URLs."""
+    if not version or version != version.strip() or "\n" in version or "\r" in version:
+        raise ValueError(
+            "The published version must be a non-empty single line "
+            "without surrounding whitespace"
+        )
+    if not REPOSITORY.fullmatch(repository):
+        raise ValueError("The repository must be owner/name")
+
+
 def update_news(
     version: str, repository: str, *, dry_run: bool = False
 ) -> NewsResult | None:
@@ -384,15 +344,9 @@ def update_news(
     """
     if not NEWS_FILE.is_file():
         return None
-    if not version or version != version.strip() or "\n" in version or "\r" in version:
-        raise ValueError(
-            "The published version must be a non-empty single line "
-            "without surrounding whitespace"
-        )
-    if not REPOSITORY.fullmatch(repository):
-        raise ValueError("The repository must be owner/name")
+    validate_publication(version, repository)
     news = NEWS_FILE.read_text(encoding="utf-8")
-    commits = read_commit_range()
+    commits = SnapshotHistory.read(version).published_commits()
 
     api = GitHubAPI()
     entries: list[str] = []

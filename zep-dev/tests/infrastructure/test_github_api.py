@@ -84,6 +84,7 @@ def test_commit_lookup_selects_only_the_pull_request_merged_as_that_commit(
         [
             {
                 "number": 42,
+                "user": {"login": "clydeu"},
                 "title": "Feature",
                 "body": None,
                 "html_url": "https://github.com/zepben/commons/pull/42",

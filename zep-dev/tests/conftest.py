@@ -5,6 +5,7 @@ from types import ModuleType
 import pytest
 
 from tests.support.execution import FakeExecute, FakeExecuteFactory
+from tests.support.slack import FakeSlack
 from zep_dev.development_environments import kind
 from zep_dev.infrastructure import registry, tools
 
@@ -44,3 +45,8 @@ def fake_execute(
         return fake
 
     return _install
+
+
+@pytest.fixture
+def fake_slack() -> FakeSlack:
+    return FakeSlack()

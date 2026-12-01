@@ -5,7 +5,7 @@ from urllib.parse import unquote
 import pytest
 
 from zep_dev.ci import news
-from zep_dev.infrastructure.github_api import PullRequest
+from zep_dev.infrastructure.github_api import PullRequest, User
 
 
 class NavigationLinks(HTMLParser):
@@ -41,6 +41,7 @@ def entry(
 ) -> str:
     pull = PullRequest(
         number=number,
+        user=User(login="clydeu"),
         title=title,
         html_url=f"https://github.com/zepben/commons/pull/{number}",
         body=f"# Upgrade notes\n\n{notes}",

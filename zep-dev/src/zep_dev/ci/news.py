@@ -1,4 +1,4 @@
-"""Public pull request notes collected since the last snapshot bump."""
+"""Public pull request notes for a tagged snapshot publication."""
 
 import re
 from collections.abc import Iterator

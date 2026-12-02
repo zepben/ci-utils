@@ -215,6 +215,7 @@ def test_local_install_uses_package_and_existing_values(checkout: Path) -> None:
     assert "--version" not in args
     assert option_value(args, "-f") == str(values)
     assert option_value(args, "--kubeconfig") == str(target.kubeconfig)
+    assert {"--server-side=true", "--force-conflicts"} <= set(args)
 
 
 def test_missing_local_package_stops_creation_before_cluster_access(

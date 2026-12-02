@@ -131,6 +131,10 @@ def application_install_args(
         target.context,
         "--wait",
         f"--timeout={APP_HELM_TIMEOUT}",
+        # The chart is the source of truth on every create. Without this, a field another manager changed since the
+        # last install (e.g. a test scaling a Deployment through its scale subresource) fails the upgrade.
+        "--server-side=true",
+        "--force-conflicts",
     ]
     match ref:
         case LocalChartRef():

@@ -66,11 +66,17 @@ rejected) and `local_inputs.py` for Bindings.
 
 **Creation, reuse and failure** (tests: `test_lifecycle_policy.py`,
 `test_lifecycle_composition.py`, `test_provisioning_composition.py`,
-`test_kind_targeting.py`, `test_secrets.py`, `test_git_cache.py`,
-`test_local_charts.py`)
+`test_kind_targeting.py`, `test_kind_host_limits.py`, `test_secrets.py`,
+`test_git_cache.py`, `test_local_charts.py`)
 
 - Preflight resolves and validates everything before the cluster or operational
   directory changes.
+- Kind nodes share the host kernel, so preflight first refuses a Linux host whose
+  `fs.inotify.max_user_watches` or `max_user_instances` is below Kind's documented
+  minimums (524288 and 512), for creation and reuse alike. Below them kube-proxy
+  and other pods crash-loop with "too many open files". The error gives the
+  `/etc/sysctl.d` file that raises them persistently, and never suggests lowering a
+  value.
 - Creation refuses an existing cluster unless reuse is requested. A stale operational
   directory is removed first, and a cleanup failure stops creation.
 - Every Kind node, control plane included, mounts the registry configuration
@@ -189,6 +195,11 @@ Limits and their reasons:
   directly; only their Kind wrappers can.
 - `environment describe` assumes the caller shares the container host's loopback
   network. Remote-runtime address translation is unsupported.
+- The inotify check reads this machine's kernel. It is skipped where Linux inotify
+  sysctls don't exist (macOS: nodes run in the engine's VM) and when `DOCKER_HOST` or
+  `CONTAINER_HOST` names a non-`unix://` engine. An engine in a local VM reached
+  through a `unix://` socket is checked against the wrong kernel. zep-dev cannot
+  raise the limits itself: they need root.
 
 ## Creation flow
 

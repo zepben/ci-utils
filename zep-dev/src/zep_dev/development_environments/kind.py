@@ -50,6 +50,63 @@ def registry_config_mount(registry_config: Path) -> HostMount:
     )
 
 
+# Kind nodes are containers on the host kernel, so every pod in every node counts
+# against the host's per-user inotify limits. Below these (kind's documented values,
+# https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files)
+# kube-proxy and others crash-loop with "too many open files", which surfaces much
+# later as an unrelated readiness timeout.
+INOTIFY_SYSCTLS = Path("/proc/sys/fs/inotify")
+INOTIFY_MINIMUMS = {"max_user_watches": 524288, "max_user_instances": 512}
+
+
+def check_host_inotify_limits() -> None:
+    """Refuse to continue when the host's inotify limits are too low for Kind."""
+    if not INOTIFY_SYSCTLS.is_dir() or _engine_is_remote():
+        # Not Linux (the engine's VM kernel is out of reach), or another host's kernel.
+        return
+    current = {name: _read_sysctl(INOTIFY_SYSCTLS / name) for name in INOTIFY_MINIMUMS}
+    low = {
+        name: value
+        for name, value in current.items()
+        if value is not None and value < INOTIFY_MINIMUMS[name]
+    }
+    if not low:
+        return
+    found = "; ".join(
+        f"fs.inotify.{name} is {value} (Kind needs at least {INOTIFY_MINIMUMS[name]})"
+        for name, value in low.items()
+    )
+    # Every key is written, so the file is complete; none is lowered below its value.
+    settings = "\n".join(
+        f"fs.inotify.{name} = {max(minimum, current[name] or 0)}"
+        for name, minimum in INOTIFY_MINIMUMS.items()
+    )
+    raise ZepDevError(
+        f"This machine's inotify limits are too low for Kind: {found}. Kind nodes "
+        'share this kernel, and pods such as kube-proxy fail with "too many open '
+        'files". Raise the limits now and on every boot, then rerun:\n\n'
+        "sudo tee /etc/sysctl.d/99-zep-dev-kind.conf >/dev/null <<'EOF'\n"
+        f"{settings}\n"
+        "EOF\n"
+        "sudo sysctl --system"
+    )
+
+
+def _read_sysctl(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None  # Unreadable is unknown, not too low.
+
+
+def _engine_is_remote() -> bool:
+    """Whether Docker or Podman is pointed at an engine on another kernel."""
+    return any(
+        (value := os.environ.get(variable)) and not value.startswith("unix://")
+        for variable in ("DOCKER_HOST", "CONTAINER_HOST")
+    )
+
+
 def kind(
     target: ExecutionTarget,
     *args: str,

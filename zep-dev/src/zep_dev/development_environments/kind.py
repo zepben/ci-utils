@@ -84,7 +84,7 @@ def check_host_inotify_limits() -> None:
     raise ZepDevError(
         f"This machine's inotify limits are too low for Kind: {found}. Kind nodes "
         'share this kernel, and pods such as kube-proxy fail with "too many open '
-        'files". Raise the limits now and on every boot, then rerun:\n\n'
+        'files". To raise the limits now and automatically on every boot, run:\n\n'
         "sudo tee /etc/sysctl.d/99-zep-dev-kind.conf >/dev/null <<'EOF'\n"
         f"{settings}\n"
         "EOF\n"

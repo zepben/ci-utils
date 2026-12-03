@@ -12,6 +12,9 @@
 ### Fixes
 * In zep-dev preflight, added a check to ensure sufficient values for kernel parameters `fs.inotify.max_user_watches` and `fs.inotify.max_user_preflight`.
   This is done to prevent a crashloop happening in `kube-proxy` due to watching too many files.
+* `zep-dev environment create --allow-reuse` no longer fails with a server-side apply conflict when a field set by an application's chart was changed in the
+  cluster since install, such as a test scaling a Deployment. Application charts are now installed with `--server-side=true --force-conflicts`, so reuse
+  resets those fields to the chart's values.
 
 ### Notes
 * None.

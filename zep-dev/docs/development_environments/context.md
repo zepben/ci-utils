@@ -195,7 +195,7 @@ Limits and their reasons:
   directly; only their Kind wrappers can.
 - `environment describe` assumes the caller shares the container host's loopback
   network. Remote-runtime address translation is unsupported.
-- The inotify check reads this machine's kernel. It is skipped where Linux inotify
+  - The inotify check reads this environment's kernel's runtime parameters to validate that they are set up to satisfy the minimul requirements of the local `kind` cluster. If insufficiently high values set, `zep-dev` will output an explanatory message to the user. `zep-dev` cannot raise the limits itself - root permissions are needed to make that happen.
   sysctls don't exist (macOS: nodes run in the engine's VM) and when `DOCKER_HOST` or
   `CONTAINER_HOST` names a non-`unix://` engine. An engine in a local VM reached
   through a `unix://` socket is checked against the wrong kernel. zep-dev cannot

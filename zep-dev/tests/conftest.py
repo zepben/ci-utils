@@ -17,8 +17,6 @@ def ambient_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     # As on a host without Linux inotify sysctls, so creation tests pass on a CI runner
     # with low limits. test_kind_host_limits.py points this at limits of its own.
     monkeypatch.setattr(kind, "INOTIFY_SYSCTLS", tmp_path / "no-inotify-sysctls")
-    monkeypatch.delenv("DOCKER_HOST", raising=False)
-    monkeypatch.delenv("CONTAINER_HOST", raising=False)
     monkeypatch.delenv("CI_DUMP_DEBUG", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 

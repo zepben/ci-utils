@@ -64,32 +64,6 @@ def test_hosts_without_linux_inotify_sysctls_are_not_checked(
     kind.check_host_inotify_limits()
 
 
-@pytest.mark.parametrize(
-    ("variable", "value"),
-    [
-        ("DOCKER_HOST", "tcp://build-host:2376"),
-        ("DOCKER_HOST", "ssh://me@build-host"),
-        ("CONTAINER_HOST", "ssh://core@127.0.0.1:53211/run/podman/podman.sock"),
-    ],
-)
-def test_a_remote_engine_is_not_checked(
-    inotify: Limits, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
-) -> None:
-    # Its nodes run on another kernel, so this machine's limits say nothing about them.
-    inotify(max_user_watches=8192, max_user_instances=128)
-    monkeypatch.setenv(variable, value)
-    kind.check_host_inotify_limits()
-
-
-def test_a_local_engine_socket_is_checked(
-    inotify: Limits, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inotify(max_user_watches=524288, max_user_instances=128)
-    monkeypatch.setenv("CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock")
-    with pytest.raises(ZepDevError, match="max_user_instances is 128"):
-        kind.check_host_inotify_limits()
-
-
 def test_low_limits_stop_creation_before_cluster_access(
     inotify: Limits,
     basic_template: dict[str, Any],

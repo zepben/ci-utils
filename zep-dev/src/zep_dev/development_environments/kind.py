@@ -61,8 +61,8 @@ INOTIFY_MINIMUMS = {"max_user_watches": 524288, "max_user_instances": 512}
 
 def check_host_inotify_limits() -> None:
     """Refuse to continue when the host's inotify limits are too low for Kind."""
-    if not INOTIFY_SYSCTLS.is_dir() or _engine_is_remote():
-        # Not Linux (the engine's VM kernel is out of reach), or another host's kernel.
+    if not INOTIFY_SYSCTLS.is_dir():
+        # Not Linux: the nodes run in the engine's VM, whose kernel is out of reach.
         return
     current = {name: _read_sysctl(INOTIFY_SYSCTLS / name) for name in INOTIFY_MINIMUMS}
     low = {
@@ -97,14 +97,6 @@ def _read_sysctl(path: Path) -> int | None:
         return int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None  # Unreadable is unknown, not too low.
-
-
-def _engine_is_remote() -> bool:
-    """Whether Docker or Podman is pointed at an engine on another kernel."""
-    return any(
-        (value := os.environ.get(variable)) and not value.startswith("unix://")
-        for variable in ("DOCKER_HOST", "CONTAINER_HOST")
-    )
 
 
 def kind(

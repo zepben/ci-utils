@@ -78,6 +78,8 @@ def list_environments() -> list[str]:
 
 def preflight(template_path: Path, image_archive: Path | None = None) -> CreationPlan:
     """Resolve required inputs before observing or mutating the Kind cluster."""
+    # First: when it fails, nothing else is worth resolving.
+    kind.check_host_inotify_limits()
     template, distribution = documents.load_template(template_path)
     target = execution_target(template.metadata.name)
 

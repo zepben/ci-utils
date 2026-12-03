@@ -10,7 +10,8 @@
 * None.
 
 ### Fixes
-* None.
+* In zep-dev preflight, added a check to ensure sufficient values for kernel parameters `fs.inotify.max_user_watches` and `fs.inotify.max_user_preflight`.
+  This is done to prevent a crashloop happening in `kube-proxy` due to watching too many files.
 
 ### Notes
 * None.

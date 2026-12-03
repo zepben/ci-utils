@@ -62,7 +62,6 @@ INOTIFY_MINIMUMS = {"max_user_watches": 524288, "max_user_instances": 512}
 def check_host_inotify_limits() -> None:
     """Refuse to continue when the host's inotify limits are too low for Kind."""
     if not INOTIFY_SYSCTLS.is_dir():
-        # Not Linux: the nodes run in the engine's VM, whose kernel is out of reach.
         return
     current = {name: _read_sysctl(INOTIFY_SYSCTLS / name) for name in INOTIFY_MINIMUMS}
     low = {
@@ -76,7 +75,6 @@ def check_host_inotify_limits() -> None:
         f"fs.inotify.{name} is {value} (Kind needs at least {INOTIFY_MINIMUMS[name]})"
         for name, value in low.items()
     )
-    # Every key is written, so the file is complete; none is lowered below its value.
     settings = "\n".join(
         f"fs.inotify.{name} = {max(minimum, current[name] or 0)}"
         for name, minimum in INOTIFY_MINIMUMS.items()

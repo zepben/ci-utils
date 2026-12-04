@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -112,17 +113,87 @@ def install_service(
         helm(target, *args)
 
 
-def application_install_args(
+@dataclass(frozen=True)
+class ApplicationChart:
+    """An Application's chart as one package file, and the values it installs with.
+
+    Rendering for Image preload and the install both read this file, so each chart
+    is downloaded once and both see the same chart.
+    """
+
+    name: str
+    package: Path
+    values_file: Path | None = None
+
+
+def _write_application_values(
+    directory: Path, name: str, values: Mapping[str, Mapping[str, object]]
+) -> Path | None:
+    if not values.get(name):
+        return None
+    path = directory / f"{name}-values.yaml"
+    path.write_text(
+        yaml.safe_dump(values[name], default_flow_style=False), encoding="utf-8"
+    )
+    return path
+
+
+def _pull_chart(target: ExecutionTarget, ref: ChartRef, directory: Path) -> Path:
+    match ref:
+        case LocalChartRef():
+            return ref.package
+        case VersionChartRef() | SourceChartRef():
+            destination = directory / ref.name
+            destination.mkdir()
+            helm(
+                target,
+                "pull",
+                ref.chart,
+                "--version",
+                ref.version,
+                "--destination",
+                str(destination),
+            )
+            packages = list(destination.glob("*.tgz"))
+            if len(packages) != 1:
+                raise RuntimeError(
+                    f"helm pull of {ref.label()} wrote {len(packages)} packages"
+                )
+            return packages[0]
+        case _:
+            assert_never(ref)
+
+
+def prepare_application_charts(
     target: ExecutionTarget,
-    ref: ChartRef,
-    values_path: Path | None = None,
+    refs: Sequence[ChartRef],
+    values: Mapping[str, Mapping[str, object]],
+    directory: Path,
+) -> list[ApplicationChart]:
+    """Download each published chart once, and write its values, into directory."""
+    return [
+        ApplicationChart(
+            name=ref.name,
+            package=_pull_chart(target, ref, directory),
+            values_file=_write_application_values(directory, ref.name, values),
+        )
+        for ref in refs
+    ]
+
+
+def _values_args(chart: ApplicationChart) -> list[str]:
+    return [] if chart.values_file is None else ["-f", str(chart.values_file)]
+
+
+def application_install_args(
+    target: ExecutionTarget, chart: ApplicationChart
 ) -> list[str]:
     return [
         "helm",
         "upgrade",
         "--install",
-        ref.name,
-        ref.chart,
+        chart.name,
+        str(chart.package),
         "--namespace",
         target.namespace,
         "--kubeconfig",
@@ -136,35 +207,8 @@ def application_install_args(
         # last install (e.g. a test scaling a Deployment through its scale subresource) fails the upgrade.
         "--server-side=true",
         "--force-conflicts",
-        *_chart_selection_args(ref, values_path),
+        *_values_args(chart),
     ]
-
-
-def _chart_selection_args(ref: ChartRef, values_path: Path | None) -> list[str]:
-    """The version and values that make a render match the install."""
-    args: list[str] = []
-    match ref:
-        case LocalChartRef():
-            pass  # The package file fixes the version.
-        case VersionChartRef() | SourceChartRef():
-            args.extend(["--version", ref.version])
-        case _:
-            assert_never(ref)
-    if values_path is not None:
-        args.extend(["-f", str(values_path)])
-    return args
-
-
-def _write_application_values(
-    directory: Path, ref: ChartRef, values: Mapping[str, Mapping[str, object]]
-) -> Path | None:
-    if not values.get(ref.name):
-        return None
-    path = directory / f"{ref.name}-values.yaml"
-    path.write_text(
-        yaml.safe_dump(values[ref.name], default_flow_style=False), encoding="utf-8"
-    )
-    return path
 
 
 _POD_CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
@@ -195,28 +239,22 @@ def rendered_images(manifests: str) -> set[str]:
 
 
 def application_images(
-    target: ExecutionTarget,
-    refs: Sequence[ChartRef],
-    values: Mapping[str, Mapping[str, object]],
+    target: ExecutionTarget, charts: Sequence[ApplicationChart]
 ) -> set[str]:
     """The images the Applications' charts reference, hooks included, as installed."""
     images: set[str] = set()
-    if not refs:
-        return images
-    with TemporaryDirectory(prefix="zep-dev-render-") as directory:
-        for ref in refs:
-            values_path = _write_application_values(Path(directory), ref, values)
-            rendered = helm(
-                target,
-                "template",
-                ref.name,
-                ref.chart,
-                "--namespace",
-                target.namespace,
-                *_chart_selection_args(ref, values_path),
-                capture_stdout=True,
-            )
-            images |= rendered_images(rendered.stdout)
+    for chart in charts:
+        rendered = helm(
+            target,
+            "template",
+            chart.name,
+            str(chart.package),
+            "--namespace",
+            target.namespace,
+            *_values_args(chart),
+            capture_stdout=True,
+        )
+        images |= rendered_images(rendered.stdout)
     return images
 
 
@@ -239,44 +277,39 @@ def stop_helm_processes(processes: Sequence[subprocess.Popen[str]]) -> None:
 
 
 def install_applications(
-    target: ExecutionTarget,
-    refs: Sequence[ChartRef],
-    values: Mapping[str, Mapping[str, object]],
+    target: ExecutionTarget, charts: Sequence[ApplicationChart]
 ) -> None:
-    if not refs:
+    if not charts:
         return
     resolve("helm")
-    with TemporaryDirectory(prefix="zep-dev-apps-") as directory:
-        temporary = Path(directory)
-        processes: set[subprocess.Popen[str]] = set()
-        try:
-            for ref in refs:
-                values_path = _write_application_values(temporary, ref, values)
-                process = subprocess.Popen(
-                    application_install_args(target, ref, values_path),
-                    env=kubernetes_environment(target),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    encoding="utf-8",
-                    errors="replace",
-                    start_new_session=True,
-                )
-                processes.add(process)
-            while processes:
-                for process in tuple(processes):
-                    try:
-                        stdout, stderr = process.communicate(timeout=0.1)
-                    except subprocess.TimeoutExpired:
-                        continue
-                    if process.returncode:
-                        print(stdout, end="", flush=True)
-                        print(stderr, file=sys.stderr, end="", flush=True)
-                        raise subprocess.CalledProcessError(
-                            process.returncode,
-                            process.args,
-                            output=stdout,
-                            stderr=stderr,
-                        )
-                    processes.remove(process)
-        finally:
-            stop_helm_processes(list(processes))
+    processes: set[subprocess.Popen[str]] = set()
+    try:
+        for chart in charts:
+            process = subprocess.Popen(
+                application_install_args(target, chart),
+                env=kubernetes_environment(target),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
+            processes.add(process)
+        while processes:
+            for process in tuple(processes):
+                try:
+                    stdout, stderr = process.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                if process.returncode:
+                    print(stdout, end="", flush=True)
+                    print(stderr, file=sys.stderr, end="", flush=True)
+                    raise subprocess.CalledProcessError(
+                        process.returncode,
+                        process.args,
+                        output=stdout,
+                        stderr=stderr,
+                    )
+                processes.remove(process)
+    finally:
+        stop_helm_processes(list(processes))

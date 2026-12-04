@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -103,7 +103,7 @@ def test_helm_service_is_installed_with_own_namespace(
     assert option_value(install.args, "--repo") == "https://example.org/charts"
 
 
-def test_chart_refs_are_checked_once_and_passed_to_install(
+def test_chart_refs_are_checked_once_and_prepared_once_for_preload_and_install(
     write_distribution: WriteDistribution,
     chart_resolver: RecordingChartResolver,
     registry_auth: Path,
@@ -128,30 +128,41 @@ def test_chart_refs_are_checked_once_and_passed_to_install(
         lambda *_args: events.append("pull-secret"),
     )
 
-    def install(
-        _target: ExecutionTarget,
+    chart = helm.ApplicationChart("eas", Path("eas-1.0.0.tgz"))
+
+    def prepare(
+        target: ExecutionTarget,
         refs: Sequence[ChartRef],
-        _values: dict[str, dict[str, Any]],
-    ) -> None:
+        _values: Mapping[str, Mapping[str, object]],
+        directory: Path,
+    ) -> list[helm.ApplicationChart]:
         assert refs == (ref,)
-        events.append("install")
+        assert directory.parent == target.directory
+        events.append("prepare")
+        return [chart]
 
     def preload(
         _target: ExecutionTarget,
-        refs: Sequence[ChartRef],
-        _values: dict[str, dict[str, Any]],
+        charts: Sequence[helm.ApplicationChart],
         registry_config: Path,
     ) -> None:
-        assert refs == (ref,)
+        assert charts == [chart]
         assert registry_config == registry_auth
         events.append("preload")
 
+    def install(
+        _target: ExecutionTarget, charts: Sequence[helm.ApplicationChart]
+    ) -> None:
+        assert charts == [chart]
+        events.append("install")
+
+    monkeypatch.setattr(helm, "prepare_application_charts", prepare)
     monkeypatch.setattr(images, "preload_application_images", preload)
     monkeypatch.setattr(helm, "install_applications", install)
     prepare_kind()
     prepare_kubectl()
     lifecycle.create_environment(template)
-    assert events == ["pull-secret", "preload", "install"]
+    assert events == ["pull-secret", "prepare", "preload", "install"]
     assert len(chart_resolver.resolutions) == 1
     assert chart_resolver.checked == [ref]
 

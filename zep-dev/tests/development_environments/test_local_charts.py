@@ -205,15 +205,19 @@ def test_new_commit_requires_new_package(checkout: Path) -> None:
         resolver.check(current)
 
 
-def test_local_install_uses_package_and_existing_values(checkout: Path) -> None:
+def test_local_install_uses_package_without_download_and_its_values(
+    checkout: Path,
+) -> None:
     ref = ChartResolver().resolve("ewb", LocalLocator(local=True))
     assert isinstance(ref, LocalChartRef)
-    values = checkout / "overrides.yaml"
     target = execution_target("integration")
-    args = helm.application_install_args(target, ref, values)
+    [chart] = helm.prepare_application_charts(
+        target, [ref], {"ewb": {"replicas": 1}}, checkout
+    )
+    args = helm.application_install_args(target, chart)
     assert args[:5] == ["helm", "upgrade", "--install", "ewb", str(ref.package)]
     assert "--version" not in args
-    assert option_value(args, "-f") == str(values)
+    assert option_value(args, "-f") == str(checkout / "ewb-values.yaml")
     assert option_value(args, "--kubeconfig") == str(target.kubeconfig)
     assert {"--server-side=true", "--force-conflicts"} <= set(args)
 

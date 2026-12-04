@@ -212,7 +212,7 @@ def test_preload_loads_images_any_node_lacks_pulled_with_registry_configuration(
     fake_execute(container_engine).on(
         engine, "save", hook=lambda args, _kwargs: archives.append(Path(args[-3]))
     )
-    images.preload_application_images(target, [], {}, registry_config)
+    images.preload_application_images(target, [], registry_config)
     pulled = [call.args[-1] for call in fake.calls if "pull" in call.args]
     assert pulled == ["ghcr.io/zepben/eas:1.0.0", "ghcr.io/zepben/migrate:2"]
     assert configs == [registry_config, registry_config]
@@ -235,6 +235,6 @@ def test_preload_changes_nothing_when_every_node_has_the_images(
     monkeypatch.setattr(images, "choose_engine", lambda: "podman")
     monkeypatch.setattr(images, "application_images", lambda *_args: {"busybox:1.36"})
     fake = node_images(target, fake_execute(images), "podman")
-    images.preload_application_images(target, [], {}, tmp_path / "auth.json")
+    images.preload_application_images(target, [], tmp_path / "auth.json")
     assert fake.calls_for("podman", "pull") == []
     assert all(args[0] != "load" for _target, args in preload_cluster)

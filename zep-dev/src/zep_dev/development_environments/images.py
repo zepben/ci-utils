@@ -1,12 +1,11 @@
 """Archive and preload operations for images in a selected Environment cluster."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from fnmatch import fnmatch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from zep_dev.development_environments.chart_sources import ChartRef
-from zep_dev.development_environments.helm import application_images
+from zep_dev.development_environments.helm import ApplicationChart, application_images
 from zep_dev.development_environments.kind import kind, load_image_archive, node_role
 from zep_dev.development_environments.target import ExecutionTarget
 from zep_dev.errors import ZepDevError
@@ -133,8 +132,7 @@ def _pull(engine: str, ref: str, registry_config: Path) -> None:
 
 def preload_application_images(
     target: ExecutionTarget,
-    refs: Sequence[ChartRef],
-    values: Mapping[str, Mapping[str, object]],
+    charts: Sequence[ApplicationChart],
     registry_config: Path,
 ) -> None:
     """Load the Applications' images into the cluster before their charts install.
@@ -145,7 +143,7 @@ def preload_application_images(
     """
     wanted = {
         normalize_image_ref(ref)
-        for ref in application_images(target, refs, values)
+        for ref in application_images(target, charts)
         if "@" not in ref
     }
     if not wanted:

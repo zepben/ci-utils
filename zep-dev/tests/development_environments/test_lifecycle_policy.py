@@ -73,6 +73,7 @@ def provisioning(monkeypatch: pytest.MonkeyPatch) -> Mock:
         (diagnostics, "take_debug_dump"),
         (kubernetes, "ensure_namespace"),
         (kubernetes, "apply_builtin_storage_classes"),
+        (helm, "prepare_application_charts"),
         (images, "preload_application_images"),
         (helm, "install_applications"),
         (terraform, "apply_runtime"),
@@ -251,7 +252,10 @@ def test_runtime_and_manifests_precede_image_preload_then_application_install(
     application_plan: lifecycle.CreationPlan,
     kind_runtime: FakeKind,
     provisioning: Mock,
+    tmp_path: Path,
 ) -> None:
+    charts = [helm.ApplicationChart("eas", tmp_path / "eas-1.0.0.tgz")]
+    provisioning.prepare_application_charts.return_value = charts
     lifecycle.create_environment(Path("template.yaml"))
     target = application_plan.target
     ordered = [
@@ -261,25 +265,28 @@ def test_runtime_and_manifests_precede_image_preload_then_application_install(
         in {
             "apply_runtime",
             "apply_application_manifests",
+            "prepare_application_charts",
             "preload_application_images",
             "install_applications",
         }
     ]
+    [prepare] = provisioning.prepare_application_charts.mock_calls
+    directory = prepare.args[3]
     assert ordered == [
         call.apply_runtime(target, application_plan.runtime_applications),
         call.apply_application_manifests(
             target, application_plan.application_manifests
         ),
+        call.prepare_application_charts(
+            target, application_plan.charts, {"eas": {"replicas": 1}}, directory
+        ),
         call.preload_application_images(
-            target,
-            application_plan.charts,
-            {"eas": {"replicas": 1}},
-            application_plan.registry_config,
+            target, charts, application_plan.registry_config
         ),
-        call.install_applications(
-            target, application_plan.charts, {"eas": {"replicas": 1}}
-        ),
+        call.install_applications(target, charts),
     ]
+    assert directory.parent == target.directory
+    assert not directory.exists()  # Prepared charts are removed after install.
 
 
 def test_create_refuses_symlinked_directory_before_cluster_creation(

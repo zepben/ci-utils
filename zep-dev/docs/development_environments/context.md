@@ -88,10 +88,13 @@ rejected) and `local_inputs.py` for Bindings.
   is refused before any change.
 - Supporting services run in Template order, with no dependency graph. Runtime
   resources are applied before application manifests and charts.
+- Each published application chart is downloaded once per creation. Image preload
+  and the install both use that package and the same values file, so they cannot
+  see different chart contents.
 - Image preload runs immediately before application charts are installed, so the
   install's `--timeout` (`APP_HELM_TIMEOUT`) measures readiness, not image
-  downloads. It renders each chart with the values its install uses and pulls, on
-  the host, every tagged image that some node lacks, with the Registry
+  downloads. It renders each downloaded chart with its install's values and pulls,
+  on the host, every tagged image that some node lacks, with the Registry
   configuration. Then it loads them into the cluster. Images every node already
   has are not pulled again. A digest-pinned image, and an image a chart pulls at
   runtime, are left to the kubelet and still count against the timeout.

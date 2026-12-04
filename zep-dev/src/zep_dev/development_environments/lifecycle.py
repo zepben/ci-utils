@@ -10,6 +10,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import assert_never
 
 from pydantic import ValidationError
@@ -261,13 +262,8 @@ def create_environment(
             secrets.create_bound_secret(target, secret.name, plan.inputs.secrets[key])
         terraform.apply_runtime(target, plan.runtime_applications)
         manifests.apply_application_manifests(target, plan.application_manifests)
-        values: Mapping[str, Mapping[str, object]] = {
-            name: config.values for name, config in plan.template.applications.items()
-        }
-        images.preload_application_images(
-            target, plan.charts, values, plan.registry_config
-        )
-        helm.install_applications(target, plan.charts, values)
+        if plan.charts:
+            provision_applications(plan)
     except Exception:
         if os.getenv("CI_DUMP_DEBUG"):
             print(
@@ -281,6 +277,21 @@ def create_environment(
                 print(f"Debug dump failed: {error}", file=sys.stderr, flush=True)
         raise
     return target
+
+
+def provision_applications(plan: CreationPlan) -> None:
+    """Download each chart once, preload its images, then install the charts."""
+    target = plan.target
+    values: Mapping[str, Mapping[str, object]] = {
+        name: config.values for name, config in plan.template.applications.items()
+    }
+    # The operational directory, not /tmp, which is often memory-backed.
+    with TemporaryDirectory(prefix="charts-", dir=target.directory) as directory:
+        charts = helm.prepare_application_charts(
+            target, plan.charts, values, Path(directory)
+        )
+        images.preload_application_images(target, charts, plan.registry_config)
+        helm.install_applications(target, charts)
 
 
 def destroy_environment(name: str) -> None:

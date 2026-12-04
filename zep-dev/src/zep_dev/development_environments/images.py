@@ -11,8 +11,10 @@ from zep_dev.development_environments.target import ExecutionTarget
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.container_engine import (
     choose_engine,
+    pull_image,
     pull_missing_images,
     save_image_archive,
+    split_digest_refs,
 )
 from zep_dev.infrastructure.execution import execute
 
@@ -119,17 +121,6 @@ def normalize_image_ref(ref: str) -> str:
     return f"{name}{at}{digest}"
 
 
-def _pull(engine: str, ref: str, registry_config: Path) -> None:
-    """Pull on the host with the Registry configuration the kubelet would use."""
-    if engine == "podman":
-        execute(engine, "pull", f"--authfile={registry_config}", ref, skip_resolve=True)
-        return
-    # Docker reads only a directory's config.json.
-    with TemporaryDirectory(prefix="zep-dev-docker-config-") as directory:
-        (Path(directory) / "config.json").symlink_to(registry_config.resolve())
-        execute(engine, "--config", directory, "pull", ref, skip_resolve=True)
-
-
 def preload_application_images(
     target: ExecutionTarget,
     charts: Sequence[ApplicationChart],
@@ -141,11 +132,8 @@ def preload_application_images(
     node already has are left alone, as the kubelet would. Digest references are
     left to the kubelet: an archive cannot name an image by digest.
     """
-    wanted = {
-        normalize_image_ref(ref)
-        for ref in application_images(target, charts)
-        if "@" not in ref
-    }
+    tagged, _pinned = split_digest_refs(application_images(target, charts))
+    wanted = {normalize_image_ref(ref) for ref in tagged}
     if not wanted:
         return
     engine = choose_engine()
@@ -155,7 +143,8 @@ def preload_application_images(
     if not missing:
         return
     for ref in missing:
-        _pull(engine, ref, registry_config)
+        # Always pull: a host copy of a moved tag would be stale.
+        pull_image(engine, ref, registry_config)
     # The operational directory, not /tmp, which is often memory-backed.
     with TemporaryDirectory(prefix="images-", dir=target.directory) as directory:
         archive = Path(directory) / "application-images.tar"

@@ -13,6 +13,7 @@ from zep_dev.infrastructure.container_engine import (
     choose_engine,
     pull_missing_images,
     save_image_archive,
+    split_digest_refs,
 )
 from zep_dev.infrastructure.execution import execute
 
@@ -63,12 +64,11 @@ def pack_images(helm_dir: Path, output: Path) -> None:
     if not refs:
         LOG.warning("No image references found, not packing anything")
         return
-    digest_refs = sorted(ref for ref in refs if "@sha256:" in ref)
+    selected, digest_refs = split_digest_refs(refs)
     if digest_refs:
         LOG.warning(
             "Images with digests not supported for packing, skipping: %s", digest_refs
         )
-    selected = sorted(refs.difference(digest_refs))
     if not selected:
         LOG.warning("No tagged image references found, not packing anything")
         return

@@ -1,9 +1,10 @@
-"""Choose an available host container engine."""
+"""Choose an available host container engine, and pull, build and save images with it."""
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory
 
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import execute
@@ -33,6 +34,26 @@ def choose_engine() -> str:
     raise ZepDevError("neither podman nor docker is available")
 
 
+def split_digest_refs(refs: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Sorted tagged references, and digest-pinned ones, which an archive cannot name."""
+    tagged = sorted({ref for ref in refs if "@" not in ref})
+    pinned = sorted({ref for ref in refs if "@" in ref})
+    return tagged, pinned
+
+
+def pull_image(engine: str, ref: str, auth_file: Path | None = None) -> None:
+    """Pull ref, authenticating with auth_file when given, else the engine's default."""
+    if auth_file is None:
+        execute(engine, "pull", ref, skip_resolve=True)
+    elif engine == "podman":
+        execute(engine, "pull", f"--authfile={auth_file}", ref, skip_resolve=True)
+    else:
+        # Docker reads only a directory's config.json.
+        with TemporaryDirectory(prefix="zep-dev-docker-config-") as directory:
+            (Path(directory) / "config.json").symlink_to(auth_file.resolve())
+            execute(engine, "--config", directory, "pull", ref, skip_resolve=True)
+
+
 def pull_missing_images(engine: str, refs: Sequence[str]) -> None:
     for ref in refs:
         result = execute(
@@ -46,7 +67,7 @@ def pull_missing_images(engine: str, refs: Sequence[str]) -> None:
             check=False,
         )
         if result.returncode != 0:
-            execute(engine, "pull", ref, skip_resolve=True)
+            pull_image(engine, ref)
 
 
 def build_image(

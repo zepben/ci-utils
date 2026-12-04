@@ -2,12 +2,13 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
-from tests.support.execution import FakeExecuteFactory
+from tests.support.execution import FakeExecute, FakeExecuteFactory
+from tests.support.snapshot_history import snapshot_tags
 
-from zep_dev.ci import news
+from zep_dev.ci import announcements, news, snapshot_history
 from zep_dev.cli import cli
 from zep_dev.errors import ZepDevError
-from zep_dev.infrastructure.github_api import GitHubAPI, PullRequest
+from zep_dev.infrastructure.github_api import GitHubAPI, PullRequest, User
 
 SHA = "a" * 40
 OLDER = "b" * 40
@@ -16,12 +17,23 @@ VERSION = "1.2.0b4"
 REPOSITORY = "zepben/commons"
 PULL = PullRequest(
     number=42,
+    user=User(login="clydeu"),
     title="Keep [the title] literal",
     html_url="https://github.com/zepben/commons/pull/42",
     body="# Upgrade notes\n\nRebuild the index.\n",
     merged_at="2026-11-18T00:00:00Z",
     merge_commit_sha=SHA,
 )
+
+
+@pytest.fixture
+def news_execute(
+    fake_execute: FakeExecuteFactory, monkeypatch: pytest.MonkeyPatch
+) -> FakeExecute:
+    """Record history reads and NEWS staging without running Git."""
+    fake = snapshot_tags(fake_execute(snapshot_history), VERSION, SHA, MARKER)
+    monkeypatch.setattr(news, "execute", fake)
+    return fake
 
 
 @pytest.fixture
@@ -56,72 +68,6 @@ def invoke_news(*options: str) -> Result:
         cli,
         ["ci", "news", "--version", VERSION, "--repository", REPOSITORY, *options],
     )
-
-
-@pytest.mark.parametrize(
-    ("log", "expected"),
-    [
-        (
-            [
-                (SHA, "Feature"),
-                (MARKER, "Update snapshot 1 to 2 [skip ci]"),
-                (OLDER, "Old"),
-            ],
-            [SHA],
-        ),
-        ([(MARKER, "Update snapshot 1 to 2 [skip ci]")], []),
-        ([(SHA, "Feature"), (OLDER, "Direct push")], [SHA, OLDER]),
-    ],
-)
-def test_news_range_stops_before_the_last_snapshot_bump(
-    log: list[tuple[str, str]], expected: list[str]
-) -> None:
-    assert news.unwritten_commits(log) == expected
-
-
-@pytest.mark.parametrize(
-    ("log", "expected"),
-    [
-        ("", []),
-        (f"{SHA}\x1fFeature\n{OLDER}\x1fEarlier feature\n", [SHA, OLDER]),
-        (f"{SHA}\x1fFeature\n{MARKER}\x1fUpdate snapshot old to new\n", [SHA]),
-        (f"{MARKER}\x1fUpdate snapshot old to new\n", []),
-    ],
-    ids=["empty-history", "no-bump", "after-bump", "bump-at-head"],
-)
-def test_commit_range_reads_head_once_and_stops_at_the_latest_snapshot_bump(
-    fake_execute: FakeExecuteFactory, log: str, expected: list[str]
-) -> None:
-    range_args = (
-        "git",
-        "log",
-        "--first-parent",
-        "--max-count=101",
-        "--format=%H%x1f%s",
-        "HEAD",
-    )
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on(*range_args, stdout=log)
-    )
-
-    assert news.read_commit_range() == expected
-    assert [call.args for call in fake.calls_for("git", "log")] == [range_args]
-
-
-def test_exactly_one_hundred_commits_are_collected_without_truncation(
-    fake_execute: FakeExecuteFactory,
-) -> None:
-    commits = [f"{index:040x}" for index in range(100)]
-    fake_execute(news).on("git", "rev-parse", stdout="false\n").on(
-        "git",
-        "log",
-        "--first-parent",
-        stdout="".join(f"{sha}\x1fFeature\n" for sha in commits),
-    )
-
-    assert news.read_commit_range() == commits
 
 
 def test_news_publishes_notes_and_nonempty_categories_not_reviewer_description() -> (
@@ -253,11 +199,11 @@ def test_closed_root_code_fences_are_preserved(fence: str) -> None:
 
 @pytest.mark.usefixtures("cli_environment")
 def test_absent_news_file_does_not_read_git_or_require_a_token(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_execute: FakeExecuteFactory
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, news_execute: FakeExecute
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GH_TOKEN", raising=False)
-    fake = fake_execute(news)
+    fake = news_execute
 
     result = invoke_news()
 
@@ -271,10 +217,10 @@ def test_absent_news_file_does_not_read_git_or_require_a_token(
 )
 def test_invalid_versions_are_refused_before_history_reads(
     news_file: Path,
-    fake_execute: FakeExecuteFactory,
+    news_execute: FakeExecute,
     version: str,
 ) -> None:
-    fake = fake_execute(news)
+    fake = news_execute
 
     result = CliRunner().invoke(
         cli, ["ci", "news", "--version", version, "--repository", REPOSITORY]
@@ -287,18 +233,16 @@ def test_invalid_versions_are_refused_before_history_reads(
 
 
 def test_preview_preserves_news_and_index_and_prints_only_the_proposed_file(
-    news_file: Path, monkeypatch: pytest.MonkeyPatch, fake_execute: FakeExecuteFactory
+    news_file: Path, monkeypatch: pytest.MonkeyPatch, news_execute: FakeExecute
 ) -> None:
     original = existing_news()
     news_file.write_text(original)
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on(
-            "git",
-            "log",
-            stdout=f"{SHA}\x1fFeature\n{MARKER}\x1fUpdate snapshot old to new\n",
-        )
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="false\n"
+    ).on(
+        "git",
+        "log",
+        stdout=f"{SHA}\n{MARKER}\n",
     )
     monkeypatch.setattr(GitHubAPI, "merged_pull_request", lambda self, repo, sha: PULL)
 
@@ -317,25 +261,57 @@ def test_preview_preserves_news_and_index_and_prints_only_the_proposed_file(
     assert not fake.calls_for("git", "fetch")
     range_call = fake.calls_for("git", "log")[0]
     assert "--first-parent" in range_call.args
-    assert "HEAD" in range_call.args
+    assert SHA in range_call.args
+    assert "HEAD" not in range_call.args
+
+
+def test_news_and_announcements_use_the_requested_publication(
+    news_file: Path,
+    news_execute: FakeExecute,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    news_execute.on("git", "rev-parse", "--is-shallow-repository", stdout="false\n").on(
+        "git",
+        "log",
+        "--first-parent",
+        "--max-count=101",
+        "--format=%H",
+        SHA,
+        "--",
+        stdout=f"{SHA}\n{OLDER}\n{MARKER}\n",
+    )
+    lookups: list[str] = []
+
+    def pull_for(self: GitHubAPI, repository: str, sha: str) -> PullRequest | None:
+        lookups.append(sha)
+        return PULL if sha == SHA else None
+
+    monkeypatch.setattr(GitHubAPI, "merged_pull_request", pull_for)
+
+    result = news.update_news(VERSION, REPOSITORY, dry_run=True)
+    pulls = announcements.fetch_published_pull_requests(VERSION, REPOSITORY)
+
+    assert result is not None
+    assert f"## {VERSION}\n" in result.content
+    assert pulls == [PULL]
+    assert lookups == [SHA, OLDER, SHA, OLDER]
+    assert news_file.read_text() == ""
 
 
 @pytest.mark.parametrize("content", ["", existing_news()])
 def test_existing_news_collects_the_same_range_whether_empty_or_populated(
     news_file: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_execute: FakeExecuteFactory,
+    news_execute: FakeExecute,
     content: str,
 ) -> None:
     news_file.write_text(content)
     fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
+        news_execute.on("git", "rev-parse", "--is-shallow-repository", stdout="false\n")
         .on(
             "git",
             "log",
-            stdout=f"{SHA}\x1fFeature\n{OLDER}\x1fDirect push\n"
-            f"{MARKER}\x1fUpdate snapshot old to new\n",
+            stdout=f"{SHA}\n{OLDER}\n{MARKER}\n",
         )
         .on("git", "add")
     )
@@ -367,15 +343,13 @@ def test_existing_news_collects_the_same_range_whether_empty_or_populated(
 
 
 def test_api_failure_leaves_news_and_the_index_unchanged(
-    news_file: Path, monkeypatch: pytest.MonkeyPatch, fake_execute: FakeExecuteFactory
+    news_file: Path, monkeypatch: pytest.MonkeyPatch, news_execute: FakeExecute
 ) -> None:
     original = "# News\n"
     news_file.write_text(original)
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on("git", "log", stdout=f"{SHA}\x1fFeature\n{OLDER}\x1fSecond feature\n")
-    )
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="false\n"
+    ).on("git", "log", stdout=f"{SHA}\n{OLDER}\n")
 
     def pull_for(self: GitHubAPI, repository: str, sha: str) -> PullRequest:
         if sha == OLDER:
@@ -436,18 +410,16 @@ REVIEWER_ONLY_SENTINEL
 def test_invalid_public_notes_identify_the_pull_request_without_writing(
     news_file: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_execute: FakeExecuteFactory,
+    news_execute: FakeExecute,
     body: str,
     message: str,
     dry_run: bool,
 ) -> None:
     original = "# News\n"
     news_file.write_text(original)
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on("git", "log", stdout=f"{SHA}\x1fValid notes\n{OLDER}\x1fInvalid notes\n")
-    )
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="false\n"
+    ).on("git", "log", stdout=f"{SHA}\n{OLDER}\n")
     invalid_pull = PULL.model_copy(
         update={
             "number": 137,
@@ -479,16 +451,14 @@ def test_invalid_public_notes_identify_the_pull_request_without_writing(
 def test_placeholder_notes_do_not_write_or_stage_an_empty_section(
     news_file: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_execute: FakeExecuteFactory,
+    news_execute: FakeExecute,
     populated: bool,
 ) -> None:
     original = existing_news() if populated else "# News\n"
     news_file.write_text(original)
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on("git", "log", stdout=f"{SHA}\x1fFeature\n")
-    )
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="false\n"
+    ).on("git", "log", stdout=f"{SHA}\n")
     empty = PULL.model_copy(
         update={
             "body": "# Upgrade notes\nNone.\n# Change log entries\n### Fixes\n* None."
@@ -505,9 +475,11 @@ def test_placeholder_notes_do_not_write_or_stage_an_empty_section(
 
 
 def test_shallow_history_is_refused_without_fetching_or_writing(
-    news_file: Path, fake_execute: FakeExecuteFactory
+    news_file: Path, news_execute: FakeExecute
 ) -> None:
-    fake = fake_execute(news).on("git", "rev-parse", stdout="true\n")
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="true\n"
+    )
 
     result = invoke_news("--dry-run")
 
@@ -521,19 +493,17 @@ def test_shallow_history_is_refused_without_fetching_or_writing(
 def test_exceeding_the_commit_limit_is_refused_even_when_news_is_empty(
     news_file: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fake_execute: FakeExecuteFactory,
+    news_execute: FakeExecute,
     content: str,
 ) -> None:
     news_file.write_text(content)
-    fake = (
-        fake_execute(news)
-        .on("git", "rev-parse", stdout="false\n")
-        .on(
-            "git",
-            "log",
-            "--first-parent",
-            stdout="".join(f"{i:040x}\x1fFeature\n" for i in range(101)),
-        )
+    fake = news_execute.on(
+        "git", "rev-parse", "--is-shallow-repository", stdout="false\n"
+    ).on(
+        "git",
+        "log",
+        "--first-parent",
+        stdout="".join(f"{i:040x}\n" for i in range(101)),
     )
 
     def unexpected_lookup(self: GitHubAPI, repository: str, sha: str) -> None:

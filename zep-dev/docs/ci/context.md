@@ -47,12 +47,33 @@ implicitly make an operation read-only.
 | Location | Owns |
 | --- | --- |
 | `ci/cli.py` | Command registration, arguments and output |
-| `ci/news.py` | NEWS generation and its repository operations |
+| `ci/snapshot_history.py` | Snapshot publication ranges |
+| `ci/news.py` | NEWS generation and shared publication helpers |
+| `ci/announcements.py` | Announcement preparation and delivery |
+| `ci/slack.py` | Slack authentication and message posting |
 | `infrastructure/` (outside the context) | Shared GitHub client, command execution, managed-tool support and registry discovery |
 
 Add capability-named modules as behaviour is added. Keep related rules and
 orchestration together. Extract helpers or adapters when there is a clear
 responsibility or actual reuse, not to populate predetermined layers.
+
+## Snapshot publications
+
+- NEWS and announcements use the same first-parent range: after the preceding
+  snapshot tag through `snapshot/v<version>`, inclusive. Without a preceding tag,
+  the range extends to the root.
+- Complete history and snapshot tags are required. Missing publication tags and
+  ranges above the default 100-commit limit are rejected, never truncated.
+- Workflows prepare the checkout and tags, write NEWS before the version bump,
+  and announce after its successful push.
+- All announcements are prepared before posting. Breaking changes precede the
+  backlog update. Posting stops on failure; retries may duplicate messages.
+- `ci announce` requires at least one nonempty channel and changes no files.
+  `--dry-run` prints messages without posting. PR lookup uses `GH_TOKEN`;
+  `SLACK_BOT_TOKEN` is needed only when posting.
+
+Tests: [snapshot history](../../tests/ci/test_snapshot_history.py) and
+[announcements](../../tests/ci/test_announcements.py).
 
 ## Tests
 

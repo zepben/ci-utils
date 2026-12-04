@@ -26,10 +26,16 @@ class _PullRequest(BaseModel):
     head: _PullRequestHead
 
 
+class User(BaseModel):
+    model_config = ConfigDict(strict=True)
+    login: str
+
+
 class PullRequest(BaseModel):
     model_config = ConfigDict(strict=True)
 
     number: int
+    user: User
     title: str
     body: str | None = None
     html_url: str

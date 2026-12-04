@@ -67,7 +67,7 @@ rejected) and `local_inputs.py` for Bindings.
 **Creation, reuse and failure** (tests: `test_lifecycle_policy.py`,
 `test_lifecycle_composition.py`, `test_provisioning_composition.py`,
 `test_kind_targeting.py`, `test_kind_host_limits.py`, `test_secrets.py`,
-`test_git_cache.py`, `test_local_charts.py`)
+`test_git_cache.py`, `test_local_charts.py`, `test_images.py`, `test_helm.py`)
 
 - Preflight resolves and validates everything before the cluster or operational
   directory changes.
@@ -88,6 +88,13 @@ rejected) and `local_inputs.py` for Bindings.
   is refused before any change.
 - Supporting services run in Template order, with no dependency graph. Runtime
   resources are applied before application manifests and charts.
+- Image preload runs immediately before application charts are installed, so the
+  install's `--timeout` (`APP_HELM_TIMEOUT`) measures readiness, not image
+  downloads. It renders each chart with the values its install uses and pulls, on
+  the host, every tagged image that some node lacks, with the Registry
+  configuration. Then it loads them into the cluster. Images every node already
+  has are not pulled again. A digest-pinned image, and an image a chart pulls at
+  runtime, are left to the kubelet and still count against the timeout.
 - Every selected chart whose revision has a Kind wrapper gets it applied, with the
   Application's `databases` connections, which may be none. For `local: true` the
   revision is the chart's checkout. For other Locators it is the commit recorded in

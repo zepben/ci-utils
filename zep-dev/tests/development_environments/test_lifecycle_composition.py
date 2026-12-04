@@ -13,6 +13,7 @@ from zep_dev.charts import published
 from zep_dev.development_environments import (
     chart_sources,
     helm,
+    images,
     kind,
     lifecycle,
     secrets,
@@ -135,11 +136,22 @@ def test_chart_refs_are_checked_once_and_passed_to_install(
         assert refs == (ref,)
         events.append("install")
 
+    def preload(
+        _target: ExecutionTarget,
+        refs: Sequence[ChartRef],
+        _values: dict[str, dict[str, Any]],
+        registry_config: Path,
+    ) -> None:
+        assert refs == (ref,)
+        assert registry_config == registry_auth
+        events.append("preload")
+
+    monkeypatch.setattr(images, "preload_application_images", preload)
     monkeypatch.setattr(helm, "install_applications", install)
     prepare_kind()
     prepare_kubectl()
     lifecycle.create_environment(template)
-    assert events == ["pull-secret", "install"]
+    assert events == ["pull-secret", "preload", "install"]
     assert len(chart_resolver.resolutions) == 1
     assert chart_resolver.checked == [ref]
 
@@ -220,6 +232,7 @@ def test_reuse_without_runtime_state_still_attempts_database_apply(
     ]
 
     # Application installs use Popen, outside the execute boundary.
+    monkeypatch.setattr(images, "preload_application_images", lambda *_args: None)
     monkeypatch.setattr(helm, "install_applications", lambda *_args: None)
     runtime_root = execution_target("integration").runtime_root
     terraform_calls = (

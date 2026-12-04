@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from tests.support.execution import FakeExecuteFactory, option_value
 from zep_dev.development_environments import helm
 from zep_dev.development_environments.chart_sources import VersionChartRef
+from zep_dev.development_environments.distributions import APP_HELM_TIMEOUT
 from zep_dev.development_environments.services import HelmService
 from zep_dev.development_environments.target import execution_target
 
@@ -144,3 +145,72 @@ def test_release_statuses_rejects_invalid_response(
     fake_execute(helm).on("helm", "list", stdout=response)
     with pytest.raises(ValidationError):
         helm.release_statuses(target)
+
+
+RENDERED_APPLICATION = """\
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          image: ghcr.io/zepben/migrate:2
+      containers:
+        - name: app
+          image: ghcr.io/zepben/eas:1.0.0
+---
+apiVersion: batch/v1
+kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: report
+              image: busybox:1.36
+---
+apiVersion: v1
+kind: ConfigMap
+data:
+  image: not-a-container
+"""
+
+
+def test_application_images_are_every_pod_template_image_rendered_as_installed(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    ref = VersionChartRef(name="eas", version="1.0.0", source="version")
+    rendered_values: list[object] = []
+
+    def read_values(args: tuple[str, ...], _kwargs: dict[str, object]) -> None:
+        rendered_values.append(
+            yaml.safe_load(Path(option_value(args, "-f")).read_text())
+        )
+
+    calls = fake_execute(helm).on(
+        "helm", "template", stdout=RENDERED_APPLICATION, hook=read_values
+    )
+    images = helm.application_images(target, [ref], {"eas": {"replicas": 1}})
+    assert images == {
+        "ghcr.io/zepben/migrate:2",
+        "ghcr.io/zepben/eas:1.0.0",
+        "busybox:1.36",
+    }
+    [render] = calls.calls
+    install = helm.application_install_args(target, ref, Path("values.yaml"))
+    assert render.args[2:4] == tuple(install[3:5])  # Release name and chart.
+    assert option_value(render.args, "--version") == option_value(install, "--version")
+    assert option_value(render.args, "--namespace") == target.namespace
+    assert option_value(render.args, "--kube-context") == target.context
+    assert rendered_values == [{"replicas": 1}]
+
+
+def test_application_install_timeout_follows_image_preload() -> None:
+    target = execution_target("integration")
+    ref = VersionChartRef(name="eas", version="1.0.0", source="version")
+    args = helm.application_install_args(target, ref)
+    assert "--wait" in args
+    assert option_value(args, "--timeout") == APP_HELM_TIMEOUT

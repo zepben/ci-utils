@@ -4,7 +4,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -117,7 +117,7 @@ def application_install_args(
     ref: ChartRef,
     values_path: Path | None = None,
 ) -> list[str]:
-    args = [
+    return [
         "helm",
         "upgrade",
         "--install",
@@ -130,12 +130,19 @@ def application_install_args(
         "--kube-context",
         target.context,
         "--wait",
+        # Image preload runs first, so this measures readiness rather than downloads.
         f"--timeout={APP_HELM_TIMEOUT}",
         # The chart is the source of truth on every create. Without this, a field another manager changed since the
         # last install (e.g. a test scaling a Deployment through its scale subresource) fails the upgrade.
         "--server-side=true",
         "--force-conflicts",
+        *_chart_selection_args(ref, values_path),
     ]
+
+
+def _chart_selection_args(ref: ChartRef, values_path: Path | None) -> list[str]:
+    """The version and values that make a render match the install."""
+    args: list[str] = []
     match ref:
         case LocalChartRef():
             pass  # The package file fixes the version.
@@ -146,6 +153,71 @@ def application_install_args(
     if values_path is not None:
         args.extend(["-f", str(values_path)])
     return args
+
+
+def _write_application_values(
+    directory: Path, ref: ChartRef, values: Mapping[str, Mapping[str, object]]
+) -> Path | None:
+    if not values.get(ref.name):
+        return None
+    path = directory / f"{ref.name}-values.yaml"
+    path.write_text(
+        yaml.safe_dump(values[ref.name], default_flow_style=False), encoding="utf-8"
+    )
+    return path
+
+
+_POD_CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
+
+
+def _pod_images(node: object) -> Iterator[str]:
+    """Every container image in a manifest, at any depth of pod template nesting."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _POD_CONTAINER_LISTS and isinstance(value, list):
+                for container in value:
+                    if isinstance(container, dict) and isinstance(
+                        image := container.get("image"), str
+                    ):
+                        yield image
+            yield from _pod_images(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _pod_images(item)
+
+
+def rendered_images(manifests: str) -> set[str]:
+    return {
+        image
+        for document in yaml.safe_load_all(manifests)
+        for image in _pod_images(document)
+    }
+
+
+def application_images(
+    target: ExecutionTarget,
+    refs: Sequence[ChartRef],
+    values: Mapping[str, Mapping[str, object]],
+) -> set[str]:
+    """The images the Applications' charts reference, hooks included, as installed."""
+    images: set[str] = set()
+    if not refs:
+        return images
+    with TemporaryDirectory(prefix="zep-dev-render-") as directory:
+        for ref in refs:
+            values_path = _write_application_values(Path(directory), ref, values)
+            rendered = helm(
+                target,
+                "template",
+                ref.name,
+                ref.chart,
+                "--namespace",
+                target.namespace,
+                *_chart_selection_args(ref, values_path),
+                capture_stdout=True,
+            )
+            images |= rendered_images(rendered.stdout)
+    return images
 
 
 def stop_helm_processes(processes: Sequence[subprocess.Popen[str]]) -> None:
@@ -179,13 +251,7 @@ def install_applications(
         processes: set[subprocess.Popen[str]] = set()
         try:
             for ref in refs:
-                values_path: Path | None = None
-                if ref.name in values and values[ref.name]:
-                    values_path = temporary / f"{ref.name}-values.yaml"
-                    values_path.write_text(
-                        yaml.safe_dump(values[ref.name], default_flow_style=False),
-                        encoding="utf-8",
-                    )
+                values_path = _write_application_values(temporary, ref, values)
                 process = subprocess.Popen(
                     application_install_args(target, ref, values_path),
                     env=kubernetes_environment(target),

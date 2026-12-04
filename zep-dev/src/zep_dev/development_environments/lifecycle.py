@@ -20,6 +20,7 @@ from zep_dev.development_environments import (
     diagnostics,
     documents,
     helm,
+    images,
     kind,
     kubernetes,
     local_inputs,
@@ -55,6 +56,7 @@ class CreationPlan:
     target: ExecutionTarget
     inputs: local_inputs.ResolvedInputs
     mounts: tuple[kind.HostMount, ...]
+    registry_config: Path
     kind_config: str
     charts: tuple[ChartRef, ...]
     image_archives: tuple[Path, ...]
@@ -95,13 +97,14 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
     )
 
     inputs = local_inputs.load_required_inputs(template)
+    registry_config = secrets.registry_config_path()
     mounts = (
         *(
             kind.HostMount(inputs.mounts[mount.slot], mount.node_path)
             for mount in template.cluster.mounts
         ),
         *argo.repository_mounts(inputs.argo_repositories),
-        kind.registry_config_mount(secrets.registry_config_path()),
+        kind.registry_config_mount(registry_config),
     )
     kind_config = kind.render_kind_config(template.cluster.kind, mounts)
     if image_archive is not None and (
@@ -146,6 +149,7 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
         target=target,
         inputs=inputs,
         mounts=mounts,
+        registry_config=registry_config,
         kind_config=kind_config,
         charts=charts,
         image_archives=image_archives,
@@ -257,14 +261,13 @@ def create_environment(
             secrets.create_bound_secret(target, secret.name, plan.inputs.secrets[key])
         terraform.apply_runtime(target, plan.runtime_applications)
         manifests.apply_application_manifests(target, plan.application_manifests)
-        helm.install_applications(
-            target,
-            plan.charts,
-            {
-                name: config.values
-                for name, config in plan.template.applications.items()
-            },
+        values: Mapping[str, Mapping[str, object]] = {
+            name: config.values for name, config in plan.template.applications.items()
+        }
+        images.preload_application_images(
+            target, plan.charts, values, plan.registry_config
         )
+        helm.install_applications(target, plan.charts, values)
     except Exception:
         if os.getenv("CI_DUMP_DEBUG"):
             print(

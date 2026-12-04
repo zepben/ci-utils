@@ -10,6 +10,7 @@ from tests.support.kind import FakeKind
 from zep_dev.development_environments import (
     diagnostics,
     helm,
+    images,
     kind,
     kubernetes,
     lifecycle,
@@ -50,6 +51,7 @@ def creation_plan(
         target=execution_target("integration"),
         inputs=local_inputs.ResolvedInputs(mounts={}, secrets={}, argo_repositories={}),
         mounts=(),
+        registry_config=state_home / "auth.json",
         kind_config=kind.render_kind_config(
             KindConfig.model_validate(basic_template["cluster"]["kind"])
         ),
@@ -71,6 +73,7 @@ def provisioning(monkeypatch: pytest.MonkeyPatch) -> Mock:
         (diagnostics, "take_debug_dump"),
         (kubernetes, "ensure_namespace"),
         (kubernetes, "apply_builtin_storage_classes"),
+        (images, "preload_application_images"),
         (helm, "install_applications"),
         (terraform, "apply_runtime"),
         (manifests, "apply_application_manifests"),
@@ -244,7 +247,7 @@ def test_reuse_checks_worker_mounts_before_export(
     assert provisioning.mock_calls == []
 
 
-def test_runtime_precedes_manifests_and_application_install(
+def test_runtime_and_manifests_precede_image_preload_then_application_install(
     application_plan: lifecycle.CreationPlan,
     kind_runtime: FakeKind,
     provisioning: Mock,
@@ -255,12 +258,23 @@ def test_runtime_precedes_manifests_and_application_install(
         entry
         for entry in provisioning.mock_calls
         if entry[0]
-        in {"apply_runtime", "apply_application_manifests", "install_applications"}
+        in {
+            "apply_runtime",
+            "apply_application_manifests",
+            "preload_application_images",
+            "install_applications",
+        }
     ]
     assert ordered == [
         call.apply_runtime(target, application_plan.runtime_applications),
         call.apply_application_manifests(
             target, application_plan.application_manifests
+        ),
+        call.preload_application_images(
+            target,
+            application_plan.charts,
+            {"eas": {"replicas": 1}},
+            application_plan.registry_config,
         ),
         call.install_applications(
             target, application_plan.charts, {"eas": {"replicas": 1}}

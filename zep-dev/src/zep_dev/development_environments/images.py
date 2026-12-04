@@ -1,10 +1,13 @@
-"""Archive operations for images in a selected Environment cluster."""
+"""Archive and preload operations for images in a selected Environment cluster."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from fnmatch import fnmatch
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from zep_dev.development_environments.kind import kind, load_image_archive
+from zep_dev.development_environments.chart_sources import ChartRef
+from zep_dev.development_environments.helm import application_images
+from zep_dev.development_environments.kind import kind, load_image_archive, node_role
 from zep_dev.development_environments.target import ExecutionTarget
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.container_engine import (
@@ -63,10 +66,8 @@ def select_image_refs(refs: Iterable[str], includes: Sequence[str]) -> list[str]
     )
 
 
-def list_images(
-    target: ExecutionTarget, includes: Sequence[str] = (), *, engine: str | None = None
-) -> list[str]:
-    engine = engine or choose_engine()
+def node_image_refs(target: ExecutionTarget, engine: str) -> dict[str, set[str]]:
+    """The image references in each Kubernetes node's containerd, by node."""
     nodes = kind(
         target,
         "get",
@@ -76,8 +77,10 @@ def list_images(
         engine=engine,
         capture_stdout=True,
     ).stdout.splitlines()
-    refs: set[str] = set()
+    refs: dict[str, set[str]] = {}
     for node in nodes:
+        if node_role(target, node) is None:
+            continue  # A load balancer runs no containerd.
         output = execute(
             engine,
             "exec",
@@ -89,11 +92,77 @@ def list_images(
             capture_stdout=True,
             skip_resolve=True,
         ).stdout
-        refs.update(parse_image_refs(output))
+        refs[node] = parse_image_refs(output)
+    return refs
+
+
+def list_images(
+    target: ExecutionTarget, includes: Sequence[str] = (), *, engine: str | None = None
+) -> list[str]:
+    engine = engine or choose_engine()
+    refs = set().union(*node_image_refs(target, engine).values())
     selected = select_image_refs(refs, includes)
     if not selected:
         raise ValueError("no images selected")
     return selected
+
+
+def normalize_image_ref(ref: str) -> str:
+    """The fully qualified name containerd records for a pod's image reference."""
+    name, at, digest = ref.partition("@")
+    if not at and not has_image_tag(name):
+        name = f"{name}:latest"
+    domain, slash, _ = name.partition("/")
+    if not slash:
+        name = f"docker.io/library/{name}"
+    elif "." not in domain and ":" not in domain and domain != "localhost":
+        name = f"docker.io/{name}"
+    return f"{name}{at}{digest}"
+
+
+def _pull(engine: str, ref: str, registry_config: Path) -> None:
+    """Pull on the host with the Registry configuration the kubelet would use."""
+    if engine == "podman":
+        execute(engine, "pull", f"--authfile={registry_config}", ref, skip_resolve=True)
+        return
+    # Docker reads only a directory's config.json.
+    with TemporaryDirectory(prefix="zep-dev-docker-config-") as directory:
+        (Path(directory) / "config.json").symlink_to(registry_config.resolve())
+        execute(engine, "--config", directory, "pull", ref, skip_resolve=True)
+
+
+def preload_application_images(
+    target: ExecutionTarget,
+    refs: Sequence[ChartRef],
+    values: Mapping[str, Mapping[str, object]],
+    registry_config: Path,
+) -> None:
+    """Load the Applications' images into the cluster before their charts install.
+
+    APP_HELM_TIMEOUT then measures readiness, not image downloads. Images every
+    node already has are left alone, as the kubelet would. Digest references are
+    left to the kubelet: an archive cannot name an image by digest.
+    """
+    wanted = {
+        normalize_image_ref(ref)
+        for ref in application_images(target, refs, values)
+        if "@" not in ref
+    }
+    if not wanted:
+        return
+    engine = choose_engine()
+    on_nodes = node_image_refs(target, engine).values()
+    on_every_node = set.intersection(*on_nodes) if on_nodes else set()
+    missing = sorted(wanted - on_every_node)
+    if not missing:
+        return
+    for ref in missing:
+        _pull(engine, ref, registry_config)
+    # The operational directory, not /tmp, which is often memory-backed.
+    with TemporaryDirectory(prefix="images-", dir=target.directory) as directory:
+        archive = Path(directory) / "application-images.tar"
+        save_image_archive(engine, archive, missing)
+        load_image_archive(target, archive)
 
 
 def dump_images(

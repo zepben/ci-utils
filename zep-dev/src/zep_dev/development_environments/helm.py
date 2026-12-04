@@ -77,54 +77,98 @@ def release_statuses(target: ExecutionTarget) -> dict[tuple[str, str], str]:
     return {(item.namespace, item.name): item.status for item in releases}
 
 
+def _write_values_files(
+    directory: Path, layers: Mapping[str, Mapping[str, object]]
+) -> list[Path]:
+    """Write each non-empty values layer to `<name>.yaml`, in order."""
+    paths = []
+    for name, values in layers.items():
+        if values:
+            path = directory / f"{name}.yaml"
+            path.write_text(
+                yaml.safe_dump(dict(values), default_flow_style=False), encoding="utf-8"
+            )
+            paths.append(path)
+    return paths
+
+
+def _service_chart_args(
+    target: ExecutionTarget,
+    name: str,
+    service: HelmService,
+    values_paths: Sequence[Path],
+) -> list[str]:
+    """The release, chart and values a supporting service is installed with."""
+    args = [
+        name,
+        service.chart,
+        "--namespace",
+        target.namespace_for(service.namespace),
+        "--version",
+        service.version,
+    ]
+    if service.repository is not None:
+        args.extend(["--repo", service.repository])
+    for path in values_paths:
+        args.extend(["-f", str(path)])
+    return args
+
+
 def install_service(
     target: ExecutionTarget,
     name: str,
     service: HelmService,
     overlay: Mapping[str, object],
 ) -> None:
-    namespace = target.namespace_for(service.namespace)
-    chart = service.chart
-    args = [
-        "install",
-        name,
-        chart,
-        "--namespace",
-        namespace,
-        "--create-namespace",
-        "--version",
-        service.version,
-        "--wait",
-    ]
-    if service.repository is not None:
-        args.extend(["--repo", service.repository])
-    with TemporaryDirectory(prefix="zep-dev-service-") as temporary_directory:
-        for filename, values in (
-            ("values.yaml", service.values),
-            ("local-repos-overlay.yaml", overlay),
-        ):
-            if values:
-                path = Path(temporary_directory) / filename
-                path.write_text(
-                    yaml.safe_dump(values, default_flow_style=False), encoding="utf-8"
-                )
-                args.extend(["-f", str(path)])
-        helm(target, *args)
+    with TemporaryDirectory(prefix="zep-dev-service-") as directory:
+        paths = _write_values_files(
+            Path(directory),
+            {"values": service.values, "local-repos-overlay": overlay},
+        )
+        helm(
+            target,
+            "install",
+            *_service_chart_args(target, name, service, paths),
+            "--create-namespace",
+            "--wait",
+        )
 
 
-def application_install_args(
-    target: ExecutionTarget,
-    ref: ChartRef,
-    values_path: Path | None = None,
+def render_service(target: ExecutionTarget, name: str, service: HelmService) -> str:
+    """Render a supporting service as it would be installed, without a cluster.
+
+    The Argo repository overlay is left out: it needs Bindings and names no images.
+    """
+    with TemporaryDirectory(prefix="zep-dev-render-") as directory:
+        paths = _write_values_files(Path(directory), {"values": service.values})
+        return _render(_service_chart_args(target, name, service, paths))
+
+
+def _application_chart_args(
+    target: ExecutionTarget, ref: ChartRef, values_paths: Sequence[Path]
 ) -> list[str]:
-    args = [
+    """The release, chart and values an Application is installed with."""
+    args = [ref.name, ref.chart, "--namespace", target.namespace]
+    match ref:
+        case LocalChartRef():
+            pass  # The package file fixes the version.
+        case VersionChartRef() | SourceChartRef():
+            args.extend(["--version", ref.version])
+        case _:
+            assert_never(ref)
+    for path in values_paths:
+        args.extend(["-f", str(path)])
+    return args
+
+
+def _application_install_args(
+    target: ExecutionTarget, ref: ChartRef, values_paths: Sequence[Path]
+) -> list[str]:
+    return [
         "helm",
         "upgrade",
         "--install",
-        ref.name,
-        ref.chart,
-        "--namespace",
-        target.namespace,
+        *_application_chart_args(target, ref, values_paths),
         "--kubeconfig",
         str(target.kubeconfig),
         "--kube-context",
@@ -136,16 +180,22 @@ def application_install_args(
         "--server-side=true",
         "--force-conflicts",
     ]
-    match ref:
-        case LocalChartRef():
-            pass  # The package file fixes the version.
-        case VersionChartRef() | SourceChartRef():
-            args.extend(["--version", ref.version])
-        case _:
-            assert_never(ref)
-    if values_path is not None:
-        args.extend(["-f", str(values_path)])
-    return args
+
+
+def render_application(
+    target: ExecutionTarget, ref: ChartRef, values: Mapping[str, object]
+) -> str:
+    """Render an Application as it would be installed, without a cluster."""
+    with TemporaryDirectory(prefix="zep-dev-render-") as directory:
+        paths = _write_values_files(Path(directory), {f"{ref.name}-values": values})
+        return _render(_application_chart_args(target, ref, paths))
+
+
+def _render(chart_args: Sequence[str]) -> str:
+    # Rendering is client-side only; it needs no cluster, so no target is passed.
+    return execute(
+        "helm", "template", *chart_args, "--skip-tests", capture_stdout=True
+    ).stdout
 
 
 def stop_helm_processes(processes: Sequence[subprocess.Popen[str]]) -> None:
@@ -179,15 +229,11 @@ def install_applications(
         processes: set[subprocess.Popen[str]] = set()
         try:
             for ref in refs:
-                values_path: Path | None = None
-                if ref.name in values and values[ref.name]:
-                    values_path = temporary / f"{ref.name}-values.yaml"
-                    values_path.write_text(
-                        yaml.safe_dump(values[ref.name], default_flow_style=False),
-                        encoding="utf-8",
-                    )
+                paths = _write_values_files(
+                    temporary, {f"{ref.name}-values": values.get(ref.name, {})}
+                )
                 process = subprocess.Popen(
-                    application_install_args(target, ref, values_path),
+                    _application_install_args(target, ref, paths),
                     env=kubernetes_environment(target),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,

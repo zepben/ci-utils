@@ -1,10 +1,10 @@
-"""Archive operations for images in a selected Environment cluster."""
+"""List cluster images and manage image archives for an Environment."""
 
 from collections.abc import Iterable, Sequence
 from fnmatch import fnmatch
 from pathlib import Path
 
-from zep_dev.development_environments.kind import kind, load_image_archive
+from zep_dev.development_environments import kind
 from zep_dev.development_environments.target import ExecutionTarget
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.container_engine import (
@@ -14,7 +14,7 @@ from zep_dev.infrastructure.container_engine import (
 )
 from zep_dev.infrastructure.execution import execute
 
-DEFAULT_EXCLUDES = (
+_ARCHIVE_EXCLUDES = (
     "registry.k8s.io/*",
     "docker.io/kindest/*",
     "*/pause*",
@@ -26,12 +26,12 @@ DEFAULT_EXCLUDES = (
 )
 
 
-def has_image_tag(ref: str) -> bool:
+def _has_image_tag(ref: str) -> bool:
     name, _, tag = ref.rpartition(":")
     return bool(name and tag) and "/" not in tag
 
 
-def parse_image_refs(output: str) -> set[str]:
+def _parse_ctr_image_refs(output: str) -> set[str]:
     refs: set[str] = set()
     for line in output.splitlines():
         columns = line.split()
@@ -45,13 +45,15 @@ def parse_image_refs(output: str) -> set[str]:
             if name and digest:
                 refs.add(ref)
             continue
-        if has_image_tag(ref):
+        if _has_image_tag(ref):
             refs.add(ref)
     return refs
 
 
-def select_image_refs(refs: Iterable[str], includes: Sequence[str]) -> list[str]:
-    selected = {ref for ref in refs if "@" not in ref and has_image_tag(ref)}
+def _select_archive_image_refs(
+    refs: Iterable[str], includes: Sequence[str]
+) -> list[str]:
+    selected = {ref for ref in refs if "@" not in ref and _has_image_tag(ref)}
     if includes:
         selected = {
             ref for ref in selected if any(fnmatch(ref, glob) for glob in includes)
@@ -59,7 +61,7 @@ def select_image_refs(refs: Iterable[str], includes: Sequence[str]) -> list[str]
     return sorted(
         ref
         for ref in selected
-        if not any(fnmatch(ref, pattern) for pattern in DEFAULT_EXCLUDES)
+        if not any(fnmatch(ref, pattern) for pattern in _ARCHIVE_EXCLUDES)
     )
 
 
@@ -67,7 +69,7 @@ def list_images(
     target: ExecutionTarget, includes: Sequence[str] = (), *, engine: str | None = None
 ) -> list[str]:
     engine = engine or choose_engine()
-    nodes = kind(
+    nodes = kind.kind(
         target,
         "get",
         "nodes",
@@ -89,8 +91,8 @@ def list_images(
             capture_stdout=True,
             skip_resolve=True,
         ).stdout
-        refs.update(parse_image_refs(output))
-    selected = select_image_refs(refs, includes)
+        refs.update(_parse_ctr_image_refs(output))
+    selected = _select_archive_image_refs(refs, includes)
     if not selected:
         raise ValueError("no images selected")
     return selected
@@ -105,7 +107,12 @@ def dump_images(
     save_image_archive(engine, output, selected)
 
 
-def load_images(target: ExecutionTarget, archive: Path) -> None:
-    if not archive.is_file() or archive.stat().st_size == 0:
-        raise ZepDevError(f"image archive is missing or empty: {archive}")
-    load_image_archive(target, archive)
+def load_images(
+    target: ExecutionTarget, archives: Sequence[Path], nodes: Sequence[str]
+) -> None:
+    """Load image archives into the given nodes, after checking every archive."""
+    for archive in archives:
+        if not archive.is_file() or archive.stat().st_size == 0:
+            raise ZepDevError(f"image archive is missing or empty: {archive}")
+    for archive in archives:
+        kind.load_image_archive(target, archive, nodes)

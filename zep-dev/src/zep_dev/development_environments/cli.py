@@ -5,8 +5,13 @@ from pathlib import Path
 
 import click
 
-from zep_dev.charts.images import pack_images
-from zep_dev.development_environments import discovery, images, secrets, terraform
+from zep_dev.development_environments import (
+    discovery,
+    images,
+    kind,
+    secrets,
+    terraform,
+)
 from zep_dev.development_environments.chart_sources import (
     ChartResolver,
     build_distribution,
@@ -128,20 +133,8 @@ def dump_images(name: str, output: Path, includes: tuple[str, ...]) -> None:
     "--archive", required=True, type=click.Path(dir_okay=False, path_type=Path)
 )
 def load_images(name: str, archive: Path) -> None:
-    images.load_images(require_environment(name), archive)
-
-
-@images_group.command("pack")
-@click.option(
-    "--helm-dir",
-    required=True,
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-)
-@click.option(
-    "--output", required=True, type=click.Path(dir_okay=False, path_type=Path)
-)
-def pack(helm_dir: Path, output: Path) -> None:
-    pack_images(helm_dir.resolve(), output)
+    target = require_environment(name)
+    images.load_images(target, [archive], kind.workload_nodes(target))
 
 
 @click.group("secrets", help="Manage Kubernetes Secrets in a named Environment")

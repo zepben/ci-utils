@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -31,3 +32,76 @@ def test_sensitive_kubectl_failure_hides_payload(
 def test_service_address_host_is_cluster_dns_name() -> None:
     address = kubernetes.ServiceAddress("eas-db-rw", "databases", 5432)
     assert address.host == "eas-db-rw.databases.svc.cluster.local"
+
+
+def test_pods_report_their_name_node_and_readiness(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    output = {
+        "items": [
+            {
+                "metadata": {"name": "pod-a"},
+                "spec": {"nodeName": "node-a"},
+                "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+            },
+            {
+                "metadata": {"name": "pod-b"},
+                "spec": {"nodeName": "node-b"},
+                "status": {
+                    "conditions": [
+                        {"type": "PodReadyToStartContainers", "status": "True"},
+                        {"type": "Ready", "status": "False"},
+                    ]
+                },
+            },
+            {"metadata": {"name": "pod-c"}},
+        ]
+    }
+    calls = fake_execute(kubernetes).on("kubectl", stdout=json.dumps(output))
+
+    pods = kubernetes.observe_pods(target, "app=example")
+
+    assert [(p.metadata.name, p.spec.nodeName, p.ready) for p in pods] == [
+        ("pod-a", "node-a", True),
+        ("pod-b", "node-b", False),
+        ("pod-c", "", False),
+    ]
+    [get] = calls.calls
+    assert get.args[3:5] == ("get", "pods")
+    assert "--selector=app=example" in get.args
+    assert "--output=json" in get.args
+    assert f"--namespace={target.namespace}" in get.args
+    assert "--request-timeout=10s" in get.args
+    assert get.kwargs["timeout"] == 15
+
+
+def test_warning_events_are_read_for_the_namespace_with_a_bounded_request(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    output = {
+        "items": [
+            {
+                "involvedObject": {"name": "pod-a", "kind": "Pod"},
+                "reason": "Failed",
+                "message": 'Failed to pull image "x"',
+                "count": 2,
+            }
+        ]
+    }
+    calls = fake_execute(kubernetes).on("kubectl", stdout=json.dumps(output))
+
+    [event] = kubernetes.observe_warning_events(target)
+
+    assert (event.involvedObject.name, event.message) == (
+        "pod-a",
+        'Failed to pull image "x"',
+    )
+    [get] = calls.calls
+    assert get.args[3:5] == ("get", "events")
+    assert "--output=json" in get.args
+    assert "--field-selector=type=Warning" in get.args
+    assert f"--namespace={target.namespace}" in get.args
+    assert "--request-timeout=10s" in get.args
+    assert get.kwargs["timeout"] == 15

@@ -42,6 +42,7 @@ from zep_dev.development_environments.services import HelmService, SupportingSer
         pytest.param(
             {
                 "type": "cnpg",
+                "image_catalog": {"major": 18, "image": "postgres:18"},
                 "database": "eas",
                 "owner": "eas",
                 "password": "test",
@@ -53,6 +54,7 @@ from zep_dev.development_environments.services import HelmService, SupportingSer
         pytest.param(
             {
                 "type": "cnpg",
+                "image_catalog": {"major": 18, "image": "postgres:18"},
                 "database": "eas",
                 "owner": "eas",
                 "password": "test",
@@ -71,8 +73,31 @@ from zep_dev.development_environments.services import HelmService, SupportingSer
                 "image_catalog": {"major": 16, "image": "x"},
                 "spec": {"imageName": "x"},
             },
-            "image_catalog cannot",
-            id="conflicting-image-selection",
+            "spec image selection is generated from image_catalog",
+            id="spec-image-selection",
+        ),
+        pytest.param(
+            {
+                "type": "cnpg",
+                "database": "eas",
+                "owner": "eas",
+                "password": "test",
+                "image_catalog": {"major": 16, "image": "x"},
+                "spec": {"imageCatalogRef": {}},
+            },
+            "spec image selection is generated from image_catalog",
+            id="spec-image-catalog-selection",
+        ),
+        pytest.param(
+            {
+                "type": "cnpg",
+                "database": "eas",
+                "owner": "eas",
+                "password": "test",
+                "spec": {},
+            },
+            "image_catalog\n  Field required",
+            id="postgresql-image-not-named",
         ),
     ],
 )

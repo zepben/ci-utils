@@ -24,61 +24,45 @@ def cnpg_manifests(
     target: ExecutionTarget, name: str, service: CnpgService
 ) -> tuple[list[KubernetesObject], list[KubernetesObject]]:
     namespace = target.namespace_for(service.namespace)
-    initial: list[KubernetesObject] = []
-    spec = dict(service.spec)
-    if service.image_catalog is not None:
-        catalog_name = f"{name}-image"
-        initial.append(
-            {
-                "apiVersion": "postgresql.cnpg.io/v1",
-                "kind": "ImageCatalog",
-                "metadata": {"name": catalog_name, "namespace": namespace},
-                "spec": {
-                    "images": [
-                        {
-                            "major": service.image_catalog.major,
-                            "image": service.image_catalog.image,
-                        }
-                    ]
-                },
-            }
-        )
-        spec["imageCatalogRef"] = {
-            "apiGroup": "postgresql.cnpg.io",
-            "kind": "ImageCatalog",
-            "name": catalog_name,
-            "major": service.image_catalog.major,
-        }
+    catalog = service.image_catalog
+    catalog_name = f"{name}-image"
     secret_name = f"{name}-app"
-    initial.extend(
-        [
-            {
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": {"name": secret_name, "namespace": namespace},
-                "type": "kubernetes.io/basic-auth",
-                "stringData": {
-                    "username": service.owner,
-                    "password": service.password,
+    initial: list[KubernetesObject] = [
+        {
+            "apiVersion": "postgresql.cnpg.io/v1",
+            "kind": "ImageCatalog",
+            "metadata": {"name": catalog_name, "namespace": namespace},
+            "spec": {"images": [{"major": catalog.major, "image": catalog.image}]},
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": secret_name, "namespace": namespace},
+            "type": "kubernetes.io/basic-auth",
+            "stringData": {"username": service.owner, "password": service.password},
+        },
+        {
+            "apiVersion": "postgresql.cnpg.io/v1",
+            "kind": "Cluster",
+            "metadata": {"name": name, "namespace": namespace},
+            "spec": {
+                **service.spec,
+                "imageCatalogRef": {
+                    "apiGroup": "postgresql.cnpg.io",
+                    "kind": "ImageCatalog",
+                    "name": catalog_name,
+                    "major": catalog.major,
+                },
+                "bootstrap": {
+                    "initdb": {
+                        "database": service.database,
+                        "owner": service.owner,
+                        "secret": {"name": secret_name},
+                    }
                 },
             },
-            {
-                "apiVersion": "postgresql.cnpg.io/v1",
-                "kind": "Cluster",
-                "metadata": {"name": name, "namespace": namespace},
-                "spec": {
-                    **spec,
-                    "bootstrap": {
-                        "initdb": {
-                            "database": service.database,
-                            "owner": service.owner,
-                            "secret": {"name": secret_name},
-                        }
-                    },
-                },
-            },
-        ]
-    )
+        },
+    ]
     databases: list[KubernetesObject] = [
         {
             "apiVersion": "postgresql.cnpg.io/v1",

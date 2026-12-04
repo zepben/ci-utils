@@ -1,7 +1,7 @@
-# Context: CI
+# Bounded context: CI
 
 Code: `src/zep_dev/ci/`. Tests: `tests/ci/`.
-Terms: [language.md](language.md).
+Ubiquitous language: [language.md](language.md).
 
 ## Purpose and scope
 
@@ -9,25 +9,26 @@ Provide reusable repository checks and maintenance operations that behave
 consistently when invoked locally or by CI. CI names the responsibility, not a
 requirement to run on a CI runner.
 
-The direction is to move reusable behaviour out of Bash, workflow YAML and pipeline
-images into independently testable Python. Version manipulation, release checks
-and project-file updates are possible additions, not implemented capabilities.
-See [RFC 0007: CI stack improvements](https://github.com/zepben/deployments/blob/main/docs/rfcs/0007-ci-stack-improvements/README.md).
+Reusable behaviour moves out of Bash, workflow YAML and pipeline images into
+independently testable Python. See
+[RFC 0007: CI stack improvements](https://github.com/zepben/deployments/blob/main/docs/rfcs/0007-ci-stack-improvements/README.md).
 
-## Context map
+## Context map and external relationships
 
-| Neighbour | Responsibility and relationship |
-| --- | --- |
-| GitHub workflows | Call operations; decide when and where work runs, and supply permissions, credentials and job dependencies. |
-| Repository Makefiles | Provide consistent project entrypoints and compose project-specific tasks, calling the same operations locally and in CI. |
-| Project tools (Maven, npm, dotnet and others) | Own ecosystem-specific work. CI operations may call them rather than reimplement them. |
-| Git, GitHub and other external services | Supply history, metadata and external effects through their commands and APIs. |
-| Pipeline images | Supply execution environments and caches, rather than own repository-maintenance policy. |
-| [Development Environments](../development_environments/context.md) | Separate context. Neither context imports the other; both may use shared infrastructure. |
+This table includes callers and technical dependencies, not only bounded contexts.
+Only Development Environments is another bounded context identified here.
 
-Existing chart commands and tool installation remain outside this package. Their
-ownership can be resolved as capabilities migrate; shared chart-artifact contracts
-and tool execution must remain available to their existing consumers.
+| Context, dependency or caller | Relationship | Responsibility |
+| --- | --- | --- |
+| GitHub workflows | Callers | Call operations; decide when and where work runs, and supply permissions, credentials and job dependencies. |
+| Repository Makefiles | Callers | Provide consistent project entrypoints and compose project-specific tasks, calling the same operations locally and in CI. |
+| Project tools (Maven, npm, dotnet and others) | External dependencies | Own ecosystem-specific work. CI operations may call them rather than reimplement them. |
+| Git, GitHub and other external services | External dependencies | Supply history, metadata and external effects through their commands and APIs. |
+| Pipeline images | Execution infrastructure | Supply execution environments and caches, rather than own repository-maintenance policy. |
+| [Development Environments](../development_environments/context.md) | Separate bounded context | Neither context imports the other; both may use shared infrastructure. |
+
+Chart commands and tool installation remain outside this package. Preserve their
+shared chart-artifact and tool contracts.
 
 ## Rules and structure
 

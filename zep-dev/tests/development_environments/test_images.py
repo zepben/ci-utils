@@ -10,14 +10,14 @@ from zep_dev.infrastructure import container_engine
 from zep_dev.infrastructure.execution import CommandResult
 
 
-def test_image_selection_excludes_cluster_and_digest_references() -> None:
-    refs = images.parse_image_refs(
+def test_archive_selection_excludes_cluster_and_digest_references() -> None:
+    refs = images._parse_ctr_image_refs(
         "REF TYPE\n"
         "ghcr.io/example/app:1.2 image\n"
         "ghcr.io/example/app@sha256:abc image\n"
         "registry.k8s.io/pause:3.10 image\n"
     )
-    assert images.select_image_refs(refs, ()) == ["ghcr.io/example/app:1.2"]
+    assert images._select_archive_image_refs(refs, ()) == ["ghcr.io/example/app:1.2"]
 
 
 def test_list_images_uses_selected_cluster(
@@ -34,7 +34,7 @@ def test_list_images_uses_selected_cluster(
         calls.append((target, args))
         return CommandResult(0, "worker\n", "")
 
-    monkeypatch.setattr(images, "kind", list_nodes)
+    monkeypatch.setattr(kind, "kind", list_nodes)
     fake_execute(images).on(
         "podman", "exec", "worker", stdout="ghcr.io/example/app:1.2 image\n"
     )
@@ -88,23 +88,47 @@ def test_dump_pulls_missing_and_saves(
     )
 
 
-def test_load_validates_archive_and_uses_selected_cluster(
+@pytest.mark.parametrize(
+    ("nodes", "node_options"),
+    [
+        (
+            ["zep-dev-first-worker", "zep-dev-first-worker2"],
+            ("--nodes", "zep-dev-first-worker,zep-dev-first-worker2"),
+        ),
+        (["zep-dev-first-control-plane"], ("--nodes", "zep-dev-first-control-plane")),
+    ],
+    ids=["several-nodes", "one-node"],
+)
+def test_archives_load_into_selected_nodes(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    fake_execute: FakeExecuteFactory,
+    nodes: list[str],
+    node_options: tuple[str, ...],
 ) -> None:
     target = ExecutionTarget("first", tmp_path)
-    called: list[tuple[str, ...]] = []
+    calls = fake_execute(kind).on("kind", "load", "image-archive")
+    archives = [tmp_path / "app.tar", tmp_path / "worker.tar"]
+    for archive in archives:
+        archive.write_bytes(b"archive")
 
-    def load(target: ExecutionTarget, *args: str) -> CommandResult:
-        called.append((target.name, *args))
-        return CommandResult(0, "", "")
+    images.load_images(target, archives, nodes)
 
-    monkeypatch.setattr(kind, "kind", load)
-    with pytest.raises(ZepDevError, match="missing or empty"):
-        images.load_images(target, tmp_path / "missing.tar")
+    assert [call.args for call in calls.calls] == [
+        ("kind", "load", "image-archive", str(archive), "--name", "zep-dev-first")
+        + node_options
+        for archive in archives
+    ]
+
+
+def test_every_archive_is_checked_before_any_is_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = ExecutionTarget("first", tmp_path)
     archive = tmp_path / "images.tar"
     archive.write_bytes(b"archive")
-    images.load_images(target, archive)
-    assert called == [
-        ("first", "load", "image-archive", str(archive), "--name", "zep-dev-first")
-    ]
+    monkeypatch.setattr(kind, "kind", lambda *_args: pytest.fail("loaded an archive"))
+
+    with pytest.raises(ZepDevError, match="missing or empty"):
+        images.load_images(
+            target, [archive, tmp_path / "missing.tar"], ["zep-dev-first-worker"]
+        )

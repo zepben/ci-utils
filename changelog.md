@@ -1,16 +1,23 @@
 # CI-Utils
 ## [6.38.0] - UNRELEASED
 ### Breaking Changes
-* None.
+* zep-dev: a `cnpg` supporting service must name its PostgreSQL image in `image_catalog` (`major` and `image`). Without it the operator picks an image built into
+  its own version, which zep-dev cannot pull ahead of time. To keep today's image, use the operator's default: for `cloudnative-pg` chart 0.28.0 (operator 1.29.0)
+  that is `ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie`, major 18. `spec.imageName` and `spec.imageCatalogRef` cannot be supplied directly;
+  zep-dev generates the ImageCatalog and `spec.imageCatalogRef` from `image_catalog`.
+* zep-dev: removed `zep-dev images pack`. `environment create` now pulls the images an Environment needs itself.
 
 ### New Features
 * None.
 
 ### Enhancements
-* None.
+* `zep-dev environment create` now warms up images before provisioning supporting services and application charts, so Helm and CNPG
+  readiness waits no longer time out while large images download. The images are those the charts render and those the Template names under `services` and
+  `applications`. A missing or malformed image fails creation at once; network failures are retried for up to 30 minutes.
+* zep-dev loads image archives (Local images, `--image-archive`, `images load`) into worker nodes only, instead of every node, when the cluster has workers.
 
 ### Fixes
-* In zep-dev preflight, added a check to ensure sufficient values for kernel parameters `fs.inotify.max_user_watches` and `fs.inotify.max_user_preflight`.
+* In zep-dev preflight, added a check to ensure sufficient values for kernel parameters `fs.inotify.max_user_watches` and `fs.inotify.max_user_instances`.
   This is done to prevent a crashloop happening in `kube-proxy` due to watching too many files.
 * `zep-dev environment create --allow-reuse` no longer fails with a server-side apply conflict when a field set by an application's chart was changed in the
   cluster since install, such as a test scaling a Deployment. Application charts are now installed with `--server-side=true --force-conflicts`, so reuse

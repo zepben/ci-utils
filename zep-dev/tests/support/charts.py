@@ -1,4 +1,6 @@
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -9,6 +11,15 @@ def write_chart(chart_dir: Path, chart_yaml: dict[str, object]) -> Path:
     chart_dir.mkdir(parents=True, exist_ok=True)
     (chart_dir / "Chart.yaml").write_text(yaml.dump(chart_yaml))
     return chart_dir
+
+
+def values_layers(args: Sequence[str]) -> list[Any]:
+    """Read Helm's values files in argument order, before their cleanup."""
+    return [
+        yaml.safe_load(Path(args[index + 1]).read_text())
+        for index, argument in enumerate(args)
+        if argument == "-f"
+    ]
 
 
 def _pulled_reference(args: tuple[str, ...]) -> str:

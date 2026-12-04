@@ -35,6 +35,7 @@ def test_distribution_is_template_relative_and_cross_namespace_cnpg_is_valid(
             "services": {
                 "eas-postgres": {
                     "type": "cnpg",
+                    "image_catalog": {"major": 18, "image": "postgres:18"},
                     "namespace": "databases",
                     "database": "eas",
                     "owner": "eas",
@@ -81,3 +82,10 @@ def test_mapping_preserves_yaml_values_outside_json(tmp_path: Path) -> None:
         "date": date(2026, 10, 13),
         "settings": {"replicas": 2},
     }
+
+
+def test_example_template_and_distribution_are_valid_documents() -> None:
+    example = Path(__file__).parents[2] / "examples" / "integration" / "template.yaml"
+    template, distribution = load_template(example)
+    assert distribution is not None
+    assert set(template.applications) <= set(distribution.charts)

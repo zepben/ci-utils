@@ -73,6 +73,7 @@ def test_database_reference_requires_an_explicit_declared_database(
         services={
             "postgres": {
                 "type": "cnpg",
+                "image_catalog": {"major": 18, "image": "postgres:18"},
                 "database": "eas",
                 "databases": {"input": {}},
                 "owner": "eas",

@@ -13,6 +13,61 @@ from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import CommandResult
 
 
+@pytest.mark.parametrize(
+    ("roles", "selected"),
+    [
+        (("control-plane", "worker", "worker2"), ("worker", "worker2")),
+        (("control-plane",), ("control-plane",)),
+        (
+            ("control-plane", "control-plane2", "external-load-balancer"),
+            ("control-plane", "control-plane2"),
+        ),
+    ],
+    ids=["workers-only", "single-node", "control-planes-without-workers"],
+)
+def test_workload_nodes_follow_kind_topology(
+    tmp_path: Path,
+    fake_execute: FakeExecuteFactory,
+    roles: tuple[str, ...],
+    selected: tuple[str, ...],
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    calls = fake_execute(kind).on(
+        "kind",
+        "get",
+        "nodes",
+        stdout="\n".join(f"{target.cluster_name}-{role}" for role in roles),
+    )
+
+    assert kind.workload_nodes(target) == [
+        f"{target.cluster_name}-{role}" for role in selected
+    ]
+    [get] = calls.calls
+    assert get.args == ("kind", "get", "nodes", "--name", target.cluster_name)
+
+
+def test_workload_node_selection_refuses_an_empty_cluster(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    fake_execute(kind).on("kind", "get", "nodes", stdout="")
+
+    with pytest.raises(ZepDevError, match="has no workload nodes"):
+        kind.workload_nodes(target)
+
+
+def test_archive_import_never_interprets_no_selected_nodes_as_every_node(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    calls = fake_execute(kind)
+
+    with pytest.raises(ValueError, match="at least one target node"):
+        kind.load_image_archive(target, tmp_path / "images.tar", [])
+
+    assert calls.calls == []
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_kind_uses_unique_config_and_scoped_kubeconfig(
     tmp_path: Path,

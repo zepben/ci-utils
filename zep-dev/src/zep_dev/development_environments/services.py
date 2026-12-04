@@ -115,7 +115,9 @@ class CnpgService(BaseModel):
     owner: NonEmptyStr
     password: NonEmptyStr
     databases: dict[NonEmptyStr, CnpgDatabase] = Field(default_factory=dict)
-    image_catalog: CnpgImageCatalog | None = None
+    # Required: without it the operator picks a PostgreSQL image built into its
+    # own version, which no document names, so creation could not pull it early.
+    image_catalog: CnpgImageCatalog
     spec: dict[str, object]
 
     @model_validator(mode="after")
@@ -124,12 +126,8 @@ class CnpgService(BaseModel):
             raise ValueError("spec.bootstrap is generated from database and owner")
         if self.database in self.databases:
             raise ValueError("primary database must not appear in databases")
-        if self.image_catalog and (
-            "imageName" in self.spec or "imageCatalogRef" in self.spec
-        ):
-            raise ValueError(
-                "image_catalog cannot be combined with spec image selection"
-            )
+        if "imageName" in self.spec or "imageCatalogRef" in self.spec:
+            raise ValueError("spec image selection is generated from image_catalog")
         return self
 
 

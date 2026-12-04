@@ -16,6 +16,7 @@ def test_cnpg_commands_and_manifests_use_selected_target(
     service = CnpgService.model_validate(
         {
             "type": "cnpg",
+            "image_catalog": {"major": 18, "image": "postgres:18"},
             "namespace": "databases",
             "database": "eas",
             "owner": "eas",
@@ -32,8 +33,18 @@ def test_cnpg_commands_and_manifests_use_selected_target(
     }
     [wait] = [command for command in applied.calls if "wait" in command.args]
 
-    assert set(manifests) == {"Secret", "Cluster"}
+    assert set(manifests) == {"ImageCatalog", "Secret", "Cluster"}
     assert manifests["Cluster"]["metadata"]["name"] == "postgres"
+    catalog_ref = manifests["Cluster"]["spec"]["imageCatalogRef"]
+    assert catalog_ref == {
+        "apiGroup": "postgresql.cnpg.io",
+        "kind": "ImageCatalog",
+        "name": manifests["ImageCatalog"]["metadata"]["name"],
+        "major": 18,
+    }
+    assert manifests["ImageCatalog"]["spec"]["images"] == [
+        {"major": 18, "image": "postgres:18"}
+    ]
     assert all(
         document["metadata"]["namespace"] == "databases"
         for document in manifests.values()
@@ -49,6 +60,7 @@ def test_cnpg_address_is_read_write_service_on_postgres_port(tmp_path: Path) -> 
     service = CnpgService.model_validate(
         {
             "type": "cnpg",
+            "image_catalog": {"major": 18, "image": "postgres:18"},
             "database": "eas",
             "owner": "eas",
             "password": "private",

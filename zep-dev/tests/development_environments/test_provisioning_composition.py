@@ -9,6 +9,7 @@ from unittest.mock import create_autospec
 import pytest
 import yaml
 
+from tests.support.charts import values_layers
 from tests.support.execution import FakeExecute, FakeExecuteFactory
 from tests.support.fixtures import PrepareKind, WriteBindings, WriteDistribution
 from zep_dev.development_environments import (
@@ -102,6 +103,7 @@ def test_release_identity_and_status_control_install_but_always_waits(
             ),
         )
         .on("helm", "install")
+        .on("helm", "template")
     )
     template = write_template(basic_template)
 
@@ -134,33 +136,31 @@ def test_argo_mounts_and_overlay_come_from_consumed_binding(
             "integration": {"type": "argo-cd", "repositories": ["deployments"]},
         }
     }
+    installed: list[dict[str, Any]] = []
+
+    def read_values(args: tuple[str, ...], _kwargs: dict[str, object]) -> None:
+        installed.extend(values_layers(args))
+
+    fake_execute(helm).on("helm", "list", stdout="[]").on(
+        "helm", "install", hook=read_values
+    ).on("helm", "template")
     plan = lifecycle.preflight(write_template(basic_template))
     assert plan.inputs.argo_repositories == {"deployments": checkout}
     assert plan.mounts == (
         kind.HostMount(checkout, "/mnt/local-repos/deployments", True),
         kind.registry_config_mount(secrets.registry_config_path()),
     )
-    calls = fake_execute(kind).on(
-        "kind", "get", "clusters", "--quiet", stdout="zep-dev-integration\n"
+    calls = (
+        fake_execute(kind)
+        .on("kind", "get", "clusters", "--quiet", stdout="zep-dev-integration\n")
+        .on("kind", "get", "nodes", stdout="zep-dev-integration-worker\n")
     )
     validate_mounts = create_autospec(kind.validate_existing_node_mounts)
     monkeypatch.setattr(kind, "validate_existing_node_mounts", validate_mounts)
     monkeypatch.setattr(kind, "export_kubeconfig", lambda _target: None)
     prepare_kubectl()
-    installed: list[dict[str, Any]] = []
-
-    def read_values(args: tuple[str, ...], _kwargs: dict[str, object]) -> None:
-        installed.extend(
-            yaml.safe_load(Path(args[index + 1]).read_text())
-            for index, argument in enumerate(args)
-            if argument == "-f"
-        )
-
-    fake_execute(helm).on("helm", "list", stdout="[]").on(
-        "helm", "install", hook=read_values
-    )
     lifecycle.create_environment(write_template(basic_template), allow_reuse=True)
-    assert len(calls.calls_for("kind", "get")) == 1
+    assert len(calls.calls_for("kind", "get", "clusters")) == 1
     validate_mounts.assert_called_once_with(plan.target, plan.mounts)
     [overlay] = installed
     assert (
@@ -173,6 +173,7 @@ def test_argo_mounts_and_overlay_come_from_consumed_binding(
 
 @pytest.fixture
 def service_provisioning(
+    rendered_charts: FakeExecute,
     state_home: Path,
     prepare_kind: PrepareKind,
     prepare_kubectl: Callable[[], FakeExecute],
@@ -190,6 +191,7 @@ def service_provisioning(
         },
         "database": {
             "type": "cnpg",
+            "image_catalog": {"major": 18, "image": "postgres:18"},
             "database": "app",
             "owner": "app",
             "password": "test",
@@ -418,7 +420,7 @@ def test_config_maps_and_database_credentials_use_service_namespace(
     )
     fake_execute(helm).on(
         "helm", "list", stdout="[]", hook=lambda *_: (tmp_path / "config.txt").unlink()
-    ).on("helm", "install")
+    ).on("helm", "install").on("helm", "template")
     lifecycle.create_environment(write_template(basic_template))
     applied = [
         content

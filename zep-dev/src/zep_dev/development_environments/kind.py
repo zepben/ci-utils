@@ -291,8 +291,39 @@ def validate_existing_node_mounts(
             raise ZepDevError(f"node {node} mounts differ from requested mounts")
 
 
-def load_image_archive(target: ExecutionTarget, archive: Path) -> None:
-    kind(target, "load", "image-archive", str(archive), "--name", target.cluster_name)
+def workload_nodes(target: ExecutionTarget) -> list[str]:
+    """Kind workers, or its control-plane nodes when there are no workers.
+
+    Use Kind's topology, not Kubernetes readiness or transient scheduling taints.
+    """
+    nodes = kind(
+        target, "get", "nodes", "--name", target.cluster_name, capture_stdout=True
+    ).stdout.splitlines()
+    workers = [node for node in nodes if node_role(target, node) == "worker"]
+    selected = workers or [
+        node for node in nodes if node_role(target, node) == "control-plane"
+    ]
+    if not selected:
+        raise ZepDevError(f"Kind cluster {target.cluster_name!r} has no workload nodes")
+    return selected
+
+
+def load_image_archive(
+    target: ExecutionTarget, archive: Path, nodes: Sequence[str]
+) -> None:
+    """Import an image archive into the explicitly selected nodes."""
+    if not nodes:
+        raise ValueError("image archive loading requires at least one target node")
+    kind(
+        target,
+        "load",
+        "image-archive",
+        str(archive),
+        "--name",
+        target.cluster_name,
+        "--nodes",
+        ",".join(nodes),
+    )
 
 
 @dataclass(frozen=True)

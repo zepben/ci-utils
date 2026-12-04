@@ -35,6 +35,11 @@ class FakeKind:
         self.record("delete", target)
         self.clusters.remove(target.cluster_name)
 
+    @staticmethod
+    def workload_nodes(target: ExecutionTarget) -> list[str]:
+        """A query, so not recorded as a cluster operation."""
+        return [f"{target.cluster_name}-worker"]
+
     def validate_existing_node_mounts(
         self, target: ExecutionTarget, mounts: Sequence[HostMount]
     ) -> None:

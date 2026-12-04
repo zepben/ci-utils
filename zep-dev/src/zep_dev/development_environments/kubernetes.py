@@ -96,6 +96,11 @@ def apply_builtin_storage_classes(target: ExecutionTarget) -> None:
             kubectl(target, "apply", "-f", str(path))
 
 
+# Bounds every observation, so a stalled API server cannot outlast a caller's deadline.
+_REQUEST_TIMEOUT = "--request-timeout=10s"
+_PROCESS_TIMEOUT_SECONDS = 15
+
+
 class ServiceMetadata(BaseModel):
     model_config = ConfigDict(strict=True)
 
@@ -139,11 +144,108 @@ def observe_services(target: ExecutionTarget) -> list[Service]:
         "services",
         "--all-namespaces",
         "--output=json",
-        "--request-timeout=10s",
+        _REQUEST_TIMEOUT,
         capture_stdout=True,
-        timeout=15,
+        timeout=_PROCESS_TIMEOUT_SECONDS,
     )
     try:
         return _ServiceList.model_validate_json(result.stdout).items
     except ValidationError as error:
         raise ValueError("Kubernetes returned invalid Services") from error
+
+
+class _ObjectName(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    name: NonEmptyStr
+
+
+class _PodSpec(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    nodeName: str = ""
+
+
+class _PodCondition(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    type: str
+    status: str
+
+
+class _PodStatus(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    conditions: list[_PodCondition] = Field(default_factory=list)
+
+
+class Pod(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    metadata: _ObjectName
+    spec: _PodSpec = Field(default_factory=_PodSpec)
+    status: _PodStatus = Field(default_factory=_PodStatus)
+
+    @property
+    def ready(self) -> bool:
+        return any(
+            condition.type == "Ready" and condition.status == "True"
+            for condition in self.status.conditions
+        )
+
+
+class _PodList(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    items: list[Pod]
+
+
+class Event(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    involvedObject: _ObjectName
+    reason: str = ""
+    message: str = ""
+
+
+class _EventList(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    items: list[Event]
+
+
+def observe_pods(target: ExecutionTarget, selector: str) -> list[Pod]:
+    result = kubectl(
+        target,
+        "get",
+        "pods",
+        f"--namespace={target.namespace}",
+        f"--selector={selector}",
+        "--output=json",
+        _REQUEST_TIMEOUT,
+        capture_stdout=True,
+        timeout=_PROCESS_TIMEOUT_SECONDS,
+    )
+    try:
+        return _PodList.model_validate_json(result.stdout).items
+    except ValidationError as error:
+        raise RuntimeError("Kubernetes returned invalid Pods") from error
+
+
+def observe_warning_events(target: ExecutionTarget) -> list[Event]:
+    """Warning events in the Environment namespace, for any object."""
+    result = kubectl(
+        target,
+        "get",
+        "events",
+        f"--namespace={target.namespace}",
+        "--field-selector=type=Warning",
+        "--output=json",
+        _REQUEST_TIMEOUT,
+        capture_stdout=True,
+        timeout=_PROCESS_TIMEOUT_SECONDS,
+    )
+    try:
+        return _EventList.model_validate_json(result.stdout).items
+    except ValidationError as error:
+        raise RuntimeError("Kubernetes returned invalid Events") from error

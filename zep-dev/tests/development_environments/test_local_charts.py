@@ -210,7 +210,7 @@ def test_local_install_uses_package_and_existing_values(checkout: Path) -> None:
     assert isinstance(ref, LocalChartRef)
     values = checkout / "overrides.yaml"
     target = execution_target("integration")
-    args = helm.application_install_args(target, ref, values)
+    args = helm._application_install_args(target, ref, [values])
     assert args[:5] == ["helm", "upgrade", "--install", "ewb", str(ref.package)]
     assert "--version" not in args
     assert option_value(args, "-f") == str(values)
@@ -234,6 +234,7 @@ def test_missing_local_package_stops_creation_before_cluster_access(
 
 
 @pytest.mark.usefixtures("cli_environment", "registry_auth")
+@pytest.mark.usefixtures("rendered_charts")
 def test_mixed_distribution_build_and_preflight(
     checkout: Path,
     build_tools: FakeExecute,

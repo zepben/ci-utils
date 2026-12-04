@@ -19,6 +19,7 @@ def database_template(basic_template: dict[str, Any]) -> EnvironmentTemplate:
         services={
             "postgres": {
                 "type": "cnpg",
+                "image_catalog": {"major": 18, "image": "postgres:18"},
                 "namespace": "databases",
                 "database": "eas",
                 "owner": "eas",
@@ -27,6 +28,7 @@ def database_template(basic_template: dict[str, Any]) -> EnvironmentTemplate:
             },
             "hcs-postgres": {
                 "type": "cnpg",
+                "image_catalog": {"major": 18, "image": "postgres:18"},
                 "database": "hcs",
                 "databases": {"input": {}},
                 "owner": "hcs",

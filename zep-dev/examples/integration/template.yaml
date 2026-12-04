@@ -48,6 +48,10 @@ services:
     password: eas
     databases:
       input: {}
+    # The PostgreSQL image. The default of the cloudnative-pg 0.28.0 operator (1.29.0).
+    image_catalog:
+      major: 18
+      image: ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie
     spec:
       instances: 1
       enableSuperuserAccess: false

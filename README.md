@@ -19,14 +19,3 @@ Creating container and virtual machine images using Packer.
 2. Cd into a directory.
 
 3. Execute `packer build config.json` command.
-
-
-# Notes
-
-When checking out this repo on **Windows**, the line endings will be _CRLF_. This will be a problem for the sh script files. To avoid that run:
-
-**When checking out commits from 12/05/2020 and later, this should not be a problem after adding .gitattributes file.**
-
-`git config core.eol lf`
-
-`git config core.autocrlf input`

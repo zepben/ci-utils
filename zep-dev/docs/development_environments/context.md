@@ -267,8 +267,9 @@ Tests are grouped by what they isolate:
 - **Composition** (`test_*_composition.py`): configuration and integrations working
   together, with only command and network boundaries replaced.
 
-Tests stub cluster and network boundaries. They do not establish compatibility with
-live tools or with Kind wrappers.
+These tests stub cluster and network boundaries. Separately, `make integration-test`
+creates the example Environment with Kind and Helm, then connects to PostgreSQL
+at the address from `environment describe`. It does not exercise Kind wrappers.
 
 ## Adding service kinds
 

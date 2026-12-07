@@ -1,0 +1,41 @@
+name: Integration
+
+on:
+  pull_request:
+    paths:
+      - "zep-dev/**"
+      - "Makefile"
+      - ".github/workflows/integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: zep-dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIND_EXPERIMENTAL_PROVIDER: docker
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare Kind
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
+          # zep-dev mounts this file into the nodes. All pulls are anonymous.
+          mkdir -p ~/.config/containers
+          printf '%s\n' '{"auths":{}}' > ~/.config/containers/auth.json
+      - name: Test the example Environment
+        id: test
+        run: make integration-test
+        env:
+          CI_DUMP_DEBUG: '1'
+      - name: Destroy the example Environment
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        run: make destroy-environment

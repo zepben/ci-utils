@@ -81,3 +81,9 @@ def test_mapping_preserves_yaml_values_outside_json(tmp_path: Path) -> None:
         "date": date(2026, 10, 13),
         "settings": {"replicas": 2},
     }
+
+
+def test_example_template_needs_no_distribution() -> None:
+    example = Path(__file__).parents[2] / "examples" / "integration" / "template.yaml"
+    _, distribution = load_template(example)
+    assert distribution is None

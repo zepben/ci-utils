@@ -3,28 +3,23 @@
 `zep-dev` creates local Kubernetes development Environments and provides chart utilities and repository operations for local and CI use.
 
 - A **Template** ([example](examples/integration/template.yaml)) defines how the Environment is deployed and configured.
-- A **Distribution** ([example](examples/integration/distribution.yaml)) selects the application charts.
+- A **Distribution** selects the application charts, if the Template uses any.
 - **Bindings** ([example](examples/bindings.yaml)) supply the machine-local paths and secret sources the Template needs.
 
 ## Examples
 
-Set up the [Bindings](examples/bindings.yaml) on your machine:
+The example runs PostgreSQL using the public CloudNativePG chart.
 
-```bash
-mkdir -p ~/.config/zep-dev
-cp zep-dev/examples/bindings.yaml ~/.config/zep-dev/bindings.yaml
-```
-
-Update the paths in the copied file, then create, inspect or destroy the Environment:
+Create, inspect or destroy the Environment:
 
 ```sh
 zep-dev environment create --template zep-dev/examples/integration/template.yaml
 zep-dev environment list
-zep-dev environment describe integration
-zep-dev environment destroy integration
+zep-dev environment describe zep-dev-smoke
+zep-dev environment destroy zep-dev-smoke
 ```
 
-The example template publishes the map at http://127.0.0.1:8080. The describe command lists published endpoints under `addresses`.
+`environment describe` reports the PostgreSQL endpoint under `addresses.zep-dev-smoke.postgres.postgresql`. Kind picks a free host port on `127.0.0.1`.
 
 ## Development
 
@@ -38,6 +33,8 @@ From the repository root, using Python 3.12 or later:
 ```sh
 make check-zep-dev test-zep-dev
 ```
+
+`make integration-test` creates or reuses the example Environment and runs the tests marked `integration`. The Python test connects to the `input` database at the described address and checks that `app_owner` owns both `app` and `input`. The Environment stays running locally; `make destroy-environment` removes it.
 
 ## Clanker Experiment
 

@@ -271,8 +271,7 @@ Outside the package: `ci/` (the separate CI context); `infrastructure/` (shared
 command execution, managed tools, registry discovery and GitHub integration);
 `charts/` (shared chart metadata, versioning, runtime-contract references and chart
 helpers). `commands/chart/`, `commands/runtime_contract/` and `commands/tools/`
-retain the existing command implementations. `images pack` is registered in this
-context's CLI but implemented in `charts/images.py`. The standalone CI Secret-file
+retain the existing command implementations. The standalone CI Secret-file
 schema lives with its consumer in `secrets.py`.
 
 ## Tests

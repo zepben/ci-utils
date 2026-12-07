@@ -128,7 +128,7 @@ def dump_images(name: str, output: Path, includes: tuple[str, ...]) -> None:
     "--archive", required=True, type=click.Path(dir_okay=False, path_type=Path)
 )
 def load_images(name: str, archive: Path) -> None:
-    images.load_images(require_environment(name), archive)
+    images.load_images(require_environment(name), [archive])
 
 
 @images_group.command("pack")

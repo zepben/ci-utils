@@ -58,3 +58,29 @@ def test_cnpg_address_is_read_write_service_on_postgres_port(tmp_path: Path) -> 
     address = cnpg.address(target, "eas-db", service)
     assert address.host == "eas-db-rw.integration.svc.cluster.local"
     assert address.port == 5432
+
+
+def test_image_catalog_generates_catalog_and_cluster_reference(tmp_path: Path) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    service = CnpgService.model_validate(
+        {
+            "type": "cnpg",
+            "database": "eas",
+            "owner": "eas",
+            "password": "private",
+            "image_catalog": {"major": 18, "image": "postgres:18"},
+            "spec": {},
+        }
+    )
+    initial, _ = cnpg.cnpg_manifests(target, "eas-db", service)
+    manifests = {document["kind"]: document for document in initial}
+
+    assert manifests["ImageCatalog"]["spec"]["images"] == [
+        {"major": 18, "image": "postgres:18"}
+    ]
+    assert manifests["Cluster"]["spec"]["imageCatalogRef"] == {
+        "apiGroup": "postgresql.cnpg.io",
+        "kind": "ImageCatalog",
+        "name": manifests["ImageCatalog"]["metadata"]["name"],
+        "major": 18,
+    }

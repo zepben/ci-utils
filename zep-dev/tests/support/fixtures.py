@@ -1,5 +1,6 @@
 """Callable contracts for fixtures that return helpers."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict, Unpack
 
@@ -8,7 +9,11 @@ from tests.support.execution import FakeExecute
 
 class PrepareKind(Protocol):
     def __call__(
-        self, *, present: bool = False, name: str = "integration"
+        self,
+        *,
+        present: bool = False,
+        name: str = "integration",
+        nodes: Sequence[str] = ("control-plane", "worker"),
     ) -> FakeExecute: ...
 
 

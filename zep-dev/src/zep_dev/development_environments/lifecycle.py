@@ -20,6 +20,8 @@ from zep_dev.development_environments import (
     diagnostics,
     documents,
     helm,
+    image_warm_up,
+    images,
     kind,
     kubernetes,
     local_inputs,
@@ -58,6 +60,7 @@ class CreationPlan:
     kind_config: str
     charts: tuple[ChartRef, ...]
     image_archives: tuple[Path, ...]
+    image_refs: tuple[str, ...]
     config_maps: dict[str, tuple[supporting.ResolvedConfigMap, ...]]
     application_manifests: tuple[Path, ...]
     runtime_applications: tuple[terraform.RuntimeApplication, ...]
@@ -104,10 +107,8 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
         kind.registry_config_mount(secrets.registry_config_path()),
     )
     kind_config = kind.render_kind_config(template.cluster.kind, mounts)
-    if image_archive is not None and (
-        not image_archive.is_file() or image_archive.stat().st_size == 0
-    ):
-        raise ZepDevError(f"image archive is missing or empty: {image_archive}")
+    if image_archive is not None:
+        images.validate_archive(image_archive)
 
     charts: tuple[ChartRef, ...] = ()
     kind_wrappers: dict[ChartName, Path | str] = {}
@@ -141,6 +142,10 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
         if isinstance(service, HelmService) and service.integration is not None:
             for repository in service.integration.oci_repositories:
                 secrets.resolve_registry_credential(repository.registry)
+    # Last: rendering fetches charts, so every local check fails first.
+    image_refs = image_warm_up.resolve_image_refs(
+        target, template, charts, application_manifests
+    )
     return CreationPlan(
         template=template,
         target=target,
@@ -149,6 +154,7 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
         kind_config=kind_config,
         charts=charts,
         image_archives=image_archives,
+        image_refs=image_refs,
         config_maps=config_maps,
         application_manifests=application_manifests,
         runtime_applications=runtime_applications,
@@ -246,10 +252,10 @@ def create_environment(
         kind.create_cluster(target, plan.kind_config)
 
     try:
-        for archive in plan.image_archives:
-            kind.load_image_archive(target, archive)
+        images.load_images(target, plan.image_archives)
         kubernetes.ensure_namespace(target, target.namespace)
         kubernetes.apply_builtin_storage_classes(target)
+        image_warm_up.warm_up_images(target, plan.image_refs)
         provision_services(plan)
         if plan.charts:
             secrets.create_image_pull_secret(target, target.namespace)

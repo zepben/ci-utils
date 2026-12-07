@@ -10,6 +10,8 @@ from tests.support.kind import FakeKind
 from zep_dev.development_environments import (
     diagnostics,
     helm,
+    image_warm_up,
+    images,
     kind,
     kubernetes,
     lifecycle,
@@ -55,6 +57,7 @@ def creation_plan(
         ),
         charts=(),
         image_archives=(),
+        image_refs=(),
         config_maps={},
         application_manifests=(),
         runtime_applications=(),
@@ -72,6 +75,8 @@ def provisioning(monkeypatch: pytest.MonkeyPatch) -> Mock:
         (kubernetes, "ensure_namespace"),
         (kubernetes, "apply_builtin_storage_classes"),
         (helm, "install_applications"),
+        (images, "load_images"),
+        (image_warm_up, "warm_up_images"),
         (terraform, "apply_runtime"),
         (manifests, "apply_application_manifests"),
         (secrets, "create_image_pull_secret"),
@@ -266,6 +271,37 @@ def test_runtime_precedes_manifests_and_application_install(
             target, application_plan.charts, {"eas": {"replicas": 1}}
         ),
     ]
+
+
+def test_archives_load_and_images_warm_up_before_service_provisioning(
+    application_plan: lifecycle.CreationPlan,
+    kind_runtime: FakeKind,
+    provisioning: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    plan = replace(
+        application_plan,
+        image_archives=(tmp_path / "eas.tar",),
+        image_refs=("ghcr.io/example/eas:1",),
+    )
+    monkeypatch.setattr(lifecycle, "preflight", lambda *_args: plan)
+    services = create_autospec(lifecycle.provision_services, return_value=None)
+    monkeypatch.setattr(lifecycle, "provision_services", services)
+    provisioning.attach_mock(services, "provision_services")
+    lifecycle.create_environment(Path("template.yaml"))
+
+    names = [entry[0] for entry in provisioning.mock_calls]
+    assert (
+        names.index("load_images")
+        < names.index("ensure_namespace")
+        < names.index("apply_builtin_storage_classes")
+        < names.index("warm_up_images")
+        < names.index("provision_services")
+        < names.index("install_applications")
+    )
+    assert call.load_images(plan.target, plan.image_archives) in provisioning.mock_calls
+    assert call.warm_up_images(plan.target, plan.image_refs) in provisioning.mock_calls
 
 
 def test_create_refuses_symlinked_directory_before_cluster_creation(

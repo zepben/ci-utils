@@ -88,23 +88,32 @@ def test_dump_pulls_missing_and_saves(
     )
 
 
-def test_load_validates_archive_and_uses_selected_cluster(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_archives_load_on_all_nodes_of_the_named_cluster(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
 ) -> None:
     target = ExecutionTarget("first", tmp_path)
-    called: list[tuple[str, ...]] = []
+    calls = fake_execute(kind).on("kind", "load", "image-archive")
+    archives = [tmp_path / "app.tar", tmp_path / "worker.tar"]
+    for archive in archives:
+        archive.write_bytes(b"archive")
 
-    def load(target: ExecutionTarget, *args: str) -> CommandResult:
-        called.append((target.name, *args))
-        return CommandResult(0, "", "")
+    images.load_images(target, archives)
 
-    monkeypatch.setattr(kind, "kind", load)
-    with pytest.raises(ZepDevError, match="missing or empty"):
-        images.load_images(target, tmp_path / "missing.tar")
+    assert [call.args for call in calls.calls] == [
+        ("kind", "load", "image-archive", str(archive), "--name", "zep-dev-first")
+        for archive in archives
+    ]
+
+
+def test_every_archive_is_checked_before_any_is_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = ExecutionTarget("first", tmp_path)
     archive = tmp_path / "images.tar"
     archive.write_bytes(b"archive")
-    images.load_images(target, archive)
-    assert called == [
-        ("first", "load", "image-archive", str(archive), "--name", "zep-dev-first")
-    ]
+    monkeypatch.setattr(
+        images, "load_image_archive", lambda *_args: pytest.fail("loaded an archive")
+    )
+
+    with pytest.raises(ZepDevError, match="missing or empty"):
+        images.load_images(target, [archive, tmp_path / "missing.tar"])

@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 from click.testing import CliRunner
@@ -6,7 +7,7 @@ from click.testing import CliRunner
 from tests.support.execution import FakeExecuteFactory
 from zep_dev.cli import cli
 from zep_dev.development_environments import cli as commands
-from zep_dev.development_environments import images, kind, secrets, terraform
+from zep_dev.development_environments import images, kind, lifecycle, secrets, terraform
 from zep_dev.development_environments.target import ExecutionTarget
 from zep_dev.errors import ZepDevError
 
@@ -121,6 +122,28 @@ def test_auxiliary_commands_pass_explicit_target(
     assert result.exit_code == 0, result.exception
     assert result.stdout == "example/app:1\n"
     assert selected == ["integration"]
+
+
+def test_images_load_passes_archive_to_the_named_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = ExecutionTarget("integration", tmp_path)
+    archive = tmp_path / "images.tar"
+    require_environment = create_autospec(
+        lifecycle.require_environment, return_value=target
+    )
+    load = create_autospec(images.load_images, return_value=None)
+    monkeypatch.setattr(commands, "require_environment", require_environment)
+    monkeypatch.setattr(images, "load_images", load)
+
+    result = CliRunner().invoke(
+        cli,
+        ["images", "load", "--environment", "integration", "--archive", str(archive)],
+    )
+
+    assert result.exit_code == 0, result.exception
+    require_environment.assert_called_once_with("integration")
+    load.assert_called_once_with(target, [archive])
 
 
 def test_standalone_secrets_preserve_payload_file(

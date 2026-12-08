@@ -62,9 +62,9 @@ def test_describe_addresses_published_service_ports_in_every_namespace(
         "30300/tcp": [binding("0.0.0.0", 3000)],
         "6443/tcp": [binding("127.0.0.1", 34097)],
     }
-    prepare_kind(present=True, name=target.name).on(
-        "kind", "get", "nodes", "--name", target.cluster_name, stdout=node + "\n"
-    ).on("podman", "inspect", node, stdout=json.dumps(bindings))
+    prepare_kind(present=True, name=target.name, nodes=["control-plane"]).on(
+        "podman", "inspect", node, stdout=json.dumps(bindings)
+    )
     kube_calls = fake_execute(kubernetes).on(
         "kubectl",
         stdout=json.dumps({"items": [item.model_dump() for item in services]}),

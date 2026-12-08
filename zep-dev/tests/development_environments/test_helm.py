@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from pydantic import ValidationError
 
+from tests.support.charts import renders_manifests, values_layers
 from tests.support.execution import FakeExecuteFactory, option_value
 from zep_dev.development_environments import helm
 from zep_dev.development_environments.chart_sources import VersionChartRef
@@ -14,12 +14,13 @@ from zep_dev.development_environments.services import HelmService
 from zep_dev.development_environments.target import execution_target
 
 
-def test_parallel_application_processes_receive_their_own_target(
+def test_parallel_application_processes_receive_their_own_target_and_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(helm, "resolve", lambda _name: None)
     monkeypatch.setenv("KUBECONFIG", "/hostile/default")
-    launched: list[tuple[list[str], dict[str, str]]] = []
+    launched: list[tuple[list[str], dict[str, str], list[Any]]] = []
+    values = {"eas": {"image": {"tag": "eas-1"}}, "hcs": {"image": {"tag": "hcs-2"}}}
 
     class FinishedProcess:
         returncode = 0
@@ -31,7 +32,7 @@ def test_parallel_application_processes_receive_their_own_target(
             return "", ""
 
     def launch(args: list[str], **kwargs: Any) -> FinishedProcess:
-        launched.append((args, kwargs["env"]))
+        launched.append((args, kwargs["env"], values_layers(args)))
         return FinishedProcess(args)
 
     monkeypatch.setattr(subprocess, "Popen", launch)
@@ -41,17 +42,19 @@ def test_parallel_application_processes_receive_their_own_target(
     ]
     for name in ("first", "second"):
         target = execution_target(name, environ={"XDG_STATE_HOME": str(tmp_path)})
-        helm.install_applications(target, refs, {})
+        helm.install_applications(target, refs, values)
     assert len(launched) == 4
     for name in ("first", "second"):
         calls = [
-            (args, env)
-            for args, env in launched
+            (args, env, layers)
+            for args, env, layers in launched
             if option_value(args, "--kube-context") == f"kind-zep-dev-{name}"
         ]
         assert len(calls) == len(refs)
         target = execution_target(name, environ={"XDG_STATE_HOME": str(tmp_path)})
-        for args, env in calls:
+        assert {args[3] for args, _env, _layers in calls} == {ref.name for ref in refs}
+        for args, env, layers in calls:
+            assert layers == [values[args[3]]]
             assert option_value(args, "--kubeconfig") == str(target.kubeconfig)
             assert option_value(args, "--kube-context") == target.context
             assert env["KUBECONFIG"] == str(target.kubeconfig)
@@ -105,9 +108,7 @@ def test_helm_service_values_layers_and_target(
     layers: list[dict[str, Any]] = []
 
     def inspect(args: tuple[str, ...], _kwargs: dict[str, object]) -> None:
-        for index, argument in enumerate(args):
-            if argument == "-f":
-                layers.append(yaml.safe_load(Path(args[index + 1]).read_text()))
+        layers.extend(values_layers(args))
 
     calls = fake_execute(helm).on("helm", "install", hook=inspect)
     helm.install_service(target, "argo", service, overlay)
@@ -144,3 +145,71 @@ def test_release_statuses_rejects_invalid_response(
     fake_execute(helm).on("helm", "list", stdout=response)
     with pytest.raises(ValidationError):
         helm.release_statuses(target)
+
+
+def test_application_render_selects_the_chart_and_values_install_uses(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    ref = VersionChartRef(name="eas", version="1.0", source="version")
+    values = {"image": {"tag": "sha-1"}}
+    rendered: list[list[Any]] = []
+    write_manifests = renders_manifests("---\nkind: Deployment\n")
+
+    def render_template(args: tuple[str, ...], kwargs: dict[str, object]) -> None:
+        rendered.append(values_layers(args))
+        write_manifests(args, kwargs)
+
+    calls = fake_execute(helm).on(
+        "helm",
+        "template",
+        # Helm's notice for an OCI chart whose version has a `+`.
+        stdout=(
+            "Pulled: ghcr.io/zepben/charts/eas:1.0_abc\n"
+            "Digest: sha256:0\n"
+            "ghcr.io/zepben/charts/eas:1.0_abc contains an underscore.\n"
+        ),
+        hook=render_template,
+    )
+
+    assert helm.render_application(target, ref, values) == "---\nkind: Deployment\n"
+
+    [render] = calls.calls
+    install = helm.application_install_args(target, ref)
+    assert render.args[2:4] == tuple(install[3:5]) == ("eas", ref.chart)
+    for option in ("--version", "--namespace"):
+        assert option_value(render.args, option) == option_value(install, option)
+    assert rendered == [[values]]
+    assert "--no-hooks" in render.args and "--no-hooks" not in install
+    assert not {"--kubeconfig", "--kube-context"} & set(render.args)
+
+
+def test_service_render_uses_install_selection_without_argo_overlay(
+    tmp_path: Path, fake_execute: FakeExecuteFactory
+) -> None:
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    service = HelmService.model_validate(
+        {
+            "type": "helm",
+            "chart": "cloudnative-pg",
+            "repository": "https://example.org/charts",
+            "version": "0.28.0",
+            "namespace": "cnpg-system",
+            "values": {"replicaCount": 1},
+        }
+    )
+    rendered: list[list[Any]] = []
+    calls = fake_execute(helm).on(
+        "helm",
+        "template",
+        hook=lambda args, _kwargs: rendered.append(values_layers(args)),
+    )
+
+    helm.render_service(target, "cnpg", service)
+
+    [render] = calls.calls
+    assert render.args[2:4] == ("cnpg", "cloudnative-pg")
+    assert option_value(render.args, "--namespace") == "cnpg-system"
+    assert option_value(render.args, "--version") == "0.28.0"
+    assert option_value(render.args, "--repo") == "https://example.org/charts"
+    assert rendered == [[service.values]]

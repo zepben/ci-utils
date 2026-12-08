@@ -291,6 +291,22 @@ def validate_existing_node_mounts(
             raise ZepDevError(f"node {node} mounts differ from requested mounts")
 
 
+def workload_nodes(target: ExecutionTarget) -> list[str]:
+    """Every Kind control-plane and worker node, excluding the load balancer.
+
+    Pods may land on any of them: a control-plane taint can be absent or removed
+    in any topology. Uses Kind's topology, not Kubernetes readiness or transient
+    scheduling taints.
+    """
+    nodes = kind(
+        target, "get", "nodes", "--name", target.cluster_name, capture_stdout=True
+    ).stdout.splitlines()
+    selected = [node for node in nodes if node_role(target, node) is not None]
+    if not selected:
+        raise ZepDevError(f"Kind cluster {target.cluster_name!r} has no workload nodes")
+    return selected
+
+
 def load_image_archive(target: ExecutionTarget, archive: Path) -> None:
     kind(target, "load", "image-archive", str(archive), "--name", target.cluster_name)
 

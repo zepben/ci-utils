@@ -5,7 +5,9 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
+from tests.support.charts import renders_manifests
 from tests.support.execution import FakeExecute, FakeExecuteFactory, option_value
 from tests.support.fixtures import PrepareKind, WriteDistribution
 from tests.support.resolvers import RecordingChartResolver
@@ -92,7 +94,10 @@ def test_helm_service_is_installed_with_own_namespace(
     prepare_kind()
     prepare_kubectl()
     helm_calls = (
-        fake_execute(helm).on("helm", "list", stdout="[]").on("helm", "install")
+        fake_execute(helm)
+        .on("helm", "list", stdout="[]")
+        .on("helm", "install")
+        .on("helm", "template")
     )
     lifecycle.create_environment(write_template(basic_template))
     [install] = helm_calls.calls_for("helm", "install")
@@ -102,6 +107,68 @@ def test_helm_service_is_installed_with_own_namespace(
     assert option_value(install.args, "--repo") == "https://example.org/charts"
 
 
+def test_creation_warms_images_from_rendered_charts_and_the_template(
+    prepare_kind: PrepareKind,
+    prepare_kubectl: Callable[[], FakeExecute],
+    basic_template: dict[str, Any],
+    write_template: Callable[[dict[str, Any]], Path],
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    basic_template["services"] = {
+        "operator": {
+            "type": "helm",
+            "chart": "cloudnative-pg",
+            "repository": "https://example.org/charts",
+            "version": "1.0.0",
+        },
+        "database": {
+            "type": "cnpg",
+            "database": "eas",
+            "owner": "eas",
+            "password": "development",
+            "image_catalog": {"major": 18, "image": "postgres:18"},
+            "spec": {},
+        },
+    }
+    fake_execute(helm).on(
+        "helm",
+        "template",
+        "operator",
+        hook=renders_manifests(
+            "---\n"
+            "apiVersion: v1\n"
+            "kind: Pod\n"
+            "metadata:\n"
+            "  name: operator\n"
+            "spec:\n"
+            "  containers:\n"
+            "    - name: operator\n"
+            "      image: ghcr.io/example/cnpg:1\n"
+        ),
+    ).on("helm", "list", stdout="[]").on("helm", "install")
+    prepare_kind()
+    calls = prepare_kubectl()
+
+    lifecycle.create_environment(write_template(basic_template))
+
+    daemonsets = []
+    for command in calls.calls:
+        if command.args[3:6] != ("apply", "-f", "-"):
+            continue
+        content = command.kwargs["input"]
+        assert isinstance(content, str)
+        manifest = yaml.safe_load(content)
+        if manifest["kind"] == "DaemonSet":
+            daemonsets.append(manifest)
+
+    [warm_up] = daemonsets
+    assert {
+        volume["image"]["reference"]
+        for volume in warm_up["spec"]["template"]["spec"]["volumes"]
+    } == {"ghcr.io/example/cnpg:1", "postgres:18"}
+
+
+@pytest.mark.usefixtures("rendered_charts")
 def test_chart_refs_are_checked_once_and_passed_to_install(
     write_distribution: WriteDistribution,
     chart_resolver: RecordingChartResolver,
@@ -176,7 +243,7 @@ def test_two_environment_names_use_distinct_clusters_and_files(
     assert len(calls.calls_for("kind", "create")) == 2
 
 
-@pytest.mark.usefixtures("unchecked_reuse_mounts")
+@pytest.mark.usefixtures("unchecked_reuse_mounts", "rendered_charts")
 def test_reuse_without_runtime_state_still_attempts_database_apply(
     tmp_path: Path,
     fake_execute: FakeExecuteFactory,
@@ -255,6 +322,7 @@ def test_missing_image_archive_is_refused_before_kind(
 
 @pytest.fixture
 def local_eas_template(
+    rendered_charts: FakeExecute,
     write_distribution: WriteDistribution,
     chart_resolver: RecordingChartResolver,
     registry_auth: Path,
@@ -314,6 +382,7 @@ def test_databases_without_a_kind_wrapper_are_refused_in_preflight(
 
 
 @pytest.mark.parametrize("has_wrapper", [True, False], ids=["wrapper", "no-wrapper"])
+@pytest.mark.usefixtures("rendered_charts")
 def test_kind_wrapper_is_applied_whenever_the_chart_revision_has_one(
     write_distribution: WriteDistribution,
     chart_resolver: RecordingChartResolver,

@@ -100,6 +100,7 @@ class ApplicationConfig(BaseModel):
     values: dict[str, object] = Field(default_factory=dict)
     databases: dict[NonEmptyStr, DatabaseReference] = Field(default_factory=dict)
     manifests: list[NonEmptyStr] = Field(default_factory=list)
+    runtime_images: list[NonEmptyStr] = Field(default_factory=list)
 
 
 class SecretInput(BaseModel):

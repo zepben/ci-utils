@@ -234,6 +234,7 @@ def test_missing_local_package_stops_creation_before_cluster_access(
 
 
 @pytest.mark.usefixtures("cli_environment", "registry_auth")
+@pytest.mark.usefixtures("rendered_charts")
 def test_mixed_distribution_build_and_preflight(
     checkout: Path,
     build_tools: FakeExecute,

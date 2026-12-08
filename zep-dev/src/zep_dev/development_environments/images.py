@@ -105,7 +105,14 @@ def dump_images(
     save_image_archive(engine, output, selected)
 
 
-def load_images(target: ExecutionTarget, archive: Path) -> None:
+def validate_archive(archive: Path) -> None:
     if not archive.is_file() or archive.stat().st_size == 0:
         raise ZepDevError(f"image archive is missing or empty: {archive}")
-    load_image_archive(target, archive)
+
+
+def load_images(target: ExecutionTarget, archives: Sequence[Path]) -> None:
+    """Load image archives on all Kind nodes, after checking every archive."""
+    for archive in archives:
+        validate_archive(archive)
+    for archive in archives:
+        load_image_archive(target, archive)

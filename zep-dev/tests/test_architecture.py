@@ -130,6 +130,26 @@ def test_context_is_private_except_for_root_cli_registration(context: str) -> No
     assert violations == []
 
 
+def test_image_archives_do_not_depend_on_warm_up_or_chart_rendering() -> None:
+    dependencies = imports(SRC / "development_environments/images.py")
+    assert dependencies.isdisjoint(
+        f"{ENVIRONMENTS}.{module}"
+        for module in (
+            "image_warm_up",
+            "helm",
+            "chart_sources",
+            "templates",
+            "services",
+        )
+    )
+
+
+def test_kubernetes_observation_does_not_depend_on_warm_up_policy() -> None:
+    assert f"{ENVIRONMENTS}.image_warm_up" not in imports(
+        SRC / "development_environments/kubernetes.py"
+    )
+
+
 def test_wildcard_case_only_asserts_never() -> None:
     """A wildcard arm absorbs new union members where mypy cannot see them."""
     violations = []

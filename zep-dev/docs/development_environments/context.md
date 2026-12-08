@@ -72,7 +72,7 @@ rejected) and `local_inputs.py` for Bindings.
 **Creation, reuse and failure** (tests: `test_lifecycle_policy.py`,
 `test_lifecycle_composition.py`, `test_provisioning_composition.py`,
 `test_kind_targeting.py`, `test_kind_host_limits.py`, `test_secrets.py`,
-`test_git_cache.py`, `test_local_charts.py`)
+`test_git_cache.py`, `test_local_charts.py`, `test_images.py`, `test_image_warm_up.py`)
 
 - Preflight resolves and validates everything before the cluster or operational
   directory changes.
@@ -129,6 +129,8 @@ rejected) and `local_inputs.py` for Bindings.
 - Integrations do not import `lifecycle` or CLI code.
 - Nothing outside this package imports it, except `zep_dev/cli.py`, which registers its
   commands.
+- Kubernetes observation does not depend on image warm-up policy. Archive operations
+  do not depend on warm-up or chart rendering.
 
 Workflows call configuration and integrations. Integrations may use configuration
 and each other. The CLI parses arguments and calls workflows or integrations.
@@ -206,18 +208,34 @@ Limits and their reasons:
   directly; only their Kind wrappers can.
 - `environment describe` assumes the caller shares the container host's loopback
   network. Remote-runtime address translation is unsupported.
+- Preflight reads Pod specs in rendered charts and local application manifests,
+  including init containers and image volumes. Charts are rendered without Helm
+  hooks for warm-up only. Hooks still run during provisioning and may pull their
+  images then. For CNPG, preflight uses `image_catalog.image` or `spec.imageName`;
+  an operator-selected default is not known at preflight.
+  List images an application starts dynamically in `applications.<name>.runtime_images`
+  (for example, `runtime_images: [ghcr.io/example/worker:1]`). Helm values and
+  ConfigMap data are not image declarations. Images deployed later by Argo CD or
+  remote raw manifests are not discovered.
+- Archives and warm-up cover all Kind workers and control-plane nodes. Warm-up
+  does not change workload pull policy: `Always` still contacts the registry.
+- The Kubernetes node image must support image volumes and have them enabled.
+  Older custom node images may not.
 
 ## Creation flow
 
 1. `cli.py` parses arguments and calls `lifecycle.create_environment()`.
 2. Preflight loads and validates the documents, resolves inputs and generated
-   resources, and checks that the selected charts and Local images are available. It changes nothing.
+   resources, and checks that the selected charts and Local images are available.
+   Last, it renders the charts to list the images the Environment needs. The
+   cluster and operational directory remain unchanged.
 3. Preflight returns a creation plan: resolved inputs, execution target, chart
    references and provisioning data.
 4. Creation checks whether the cluster exists and applies the create or
    explicit-reuse rules.
-5. Provisioning uses the same plan for supporting services, secrets, runtime
-   resources, application manifests and application charts.
+5. Provisioning uses the same plan to load image archives, create the namespace
+   and storage classes, warm up images, and apply supporting services, secrets,
+   runtime resources, application manifests and application charts, in that order.
 
 Resolving once, in the plan, stops Locators and inputs from being resolved
 differently during provisioning. A failure after a change begins keeps the partial
@@ -239,7 +257,9 @@ creation and lives in `chart_sources.py`.
 | `local_charts.py` | Packaging working-tree charts and building their Local images for `local: true` |
 | `kind.py`, `kubernetes.py`, `helm.py`, `terraform.py` | Tool commands and generated resources |
 | `cnpg.py`, `argo.py`, `supporting.py`, `manifests.py` | Supporting-service integrations and application manifests |
-| `secrets.py`, `images.py` | Environment-targeted Secret and image operations |
+| `secrets.py` | Environment-targeted Secret operations |
+| `image_warm_up.py` | Required-image discovery during preflight; image warm-up and its completion and failure policy during provisioning |
+| `images.py` | Listing cluster images and loading or exporting image archives |
 | `discovery.py`, `diagnostics.py` | Describing a live Environment (`environment describe`), failure diagnostics |
 | `cli.py` | Arguments, calling workflows, output |
 | `documents.py`, `registry_config.py` | Duplicate-safe YAML loading, registry authentication configuration |
@@ -251,8 +271,7 @@ Outside the package: `ci/` (the separate CI context); `infrastructure/` (shared
 command execution, managed tools, registry discovery and GitHub integration);
 `charts/` (shared chart metadata, versioning, runtime-contract references and chart
 helpers). `commands/chart/`, `commands/runtime_contract/` and `commands/tools/`
-retain the existing command implementations. `images pack` is registered in this
-context's CLI but implemented in `charts/images.py`. The standalone CI Secret-file
+retain the existing command implementations. The standalone CI Secret-file
 schema lives with its consumer in `secrets.py`.
 
 ## Tests

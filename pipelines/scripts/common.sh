@@ -168,7 +168,34 @@ commit_update_version() {
       run git remote set-url origin "https://${BB_AUTH_STRING}@bitbucket.org/$BITBUCKET_REPO_FULL_NAME"
     fi
   fi
-  run git push -u origin $branch
+  if [[ $branch == "release" ]]; then
+    run git push -u origin $branch
+  else
+    push_with_rebase "$branch"
+  fi
+}
+
+#######################################
+# Pushes HEAD to an existing remote branch. If the branch has moved since checkout,
+# rebase and try again. We use git directly, not via run, so that any errors fail
+# the script and we don't silently do nothing.
+#  Arguments:
+#   branch: remote branch to push to
+#######################################
+push_with_rebase() {
+  local branch=$1 attempt
+  for attempt in 1 2 3; do
+    if git push origin "HEAD:refs/heads/${branch}"; then
+      return 0
+    fi
+    warn "Push to ${branch} rejected (attempt ${attempt}); rebasing onto origin/${branch}"
+    git fetch origin "${branch}"
+    if ! git rebase "origin/${branch}"; then
+      git rebase --abort
+      fail "Version bump conflicts with origin/${branch}; resolve by hand"
+    fi
+  done
+  fail "Could not push version bump to ${branch} after 3 attempts"
 }
 
 commit_finalize_version() {

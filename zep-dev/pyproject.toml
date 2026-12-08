@@ -27,6 +27,7 @@ dev = [
     "types-PyYAML==6.0.12.20260906",
     "types-requests==2.33.0.20261006",
     "pytest",
+    "psycopg[binary]>=3.2,<4",
     "pytest-randomly",
 ]
 
@@ -54,7 +55,16 @@ quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]
+addopts = [
+    "--import-mode=importlib",
+    "--strict-config",
+    "--strict-markers",
+    "-m",
+    "not integration",
+]
+markers = [
+    "integration: runs against the example Environment; run with make integration-test",
+]
 xfail_strict = true
 
 [tool.mypy]

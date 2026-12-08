@@ -5,9 +5,11 @@ PYTHON   ?= python3
 ZEP_DEV ?= zep-dev
 
 TEMPLATE_DIR = $(ZEP_DEV)/examples/integration
-TEMPLATE_NAME = integration
+TEMPLATE_NAME = zep-dev-smoke
+# The example Environment's description, which the integration tests read.
+INTEGRATION_ENVIRONMENT = $(abspath .integration/environment.json)
 
-.PHONY: reformat check format-zep-dev check-zep-dev test-zep-dev check-staged-formatted k8s-tools build-distribution create-environment destroy-environment clean
+.PHONY: reformat check format-zep-dev check-zep-dev test-zep-dev check-staged-formatted k8s-tools create-environment integration-test destroy-environment clean
 
 reformat: format-zep-dev
 check: check-zep-dev check-staged-formatted
@@ -36,17 +38,19 @@ check-staged-formatted: reformat
 k8s-tools: $(VENV)
 	$(ACTIVATE) zep-dev tools install
 
-build-distribution: k8s-tools
-	$(ACTIVATE) zep-dev distribution build --distribution $(TEMPLATE_DIR)/distribution.yaml
-
 create-environment: k8s-tools
 	$(ACTIVATE) zep-dev environment create --template $(TEMPLATE_DIR)/template.yaml --allow-reuse
+
+integration-test: create-environment
+	mkdir -p $(dir $(INTEGRATION_ENVIRONMENT))
+	$(ACTIVATE) zep-dev environment describe $(TEMPLATE_NAME) > $(INTEGRATION_ENVIRONMENT)
+	cd $(ZEP_DEV) && INTEGRATION_ENVIRONMENT="$(INTEGRATION_ENVIRONMENT)" ../$(BIN)/pytest -m integration
 
 destroy-environment: $(VENV)
 	$(ACTIVATE) zep-dev environment destroy $(TEMPLATE_NAME)
 
 clean:
-	rm -rf $(VENV)
+	rm -rf $(VENV) .integration
 
 $(VENV): $(ZEP_DEV)/pyproject.toml
 	$(PYTHON) -m venv $(VENV)

@@ -11,3 +11,4 @@ eggs/
 .eggs/
 build/
 .cache/
+.integration/

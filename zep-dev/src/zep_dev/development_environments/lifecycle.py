@@ -111,7 +111,7 @@ def preflight(template_path: Path, image_archive: Path | None = None) -> Creatio
         images.validate_archive(image_archive)
 
     charts: tuple[ChartRef, ...] = ()
-    kind_wrappers: dict[ChartName, Path | str] = {}
+    kind_wrappers: dict[ChartName, Path] = {}
     if distribution is not None:
         resolver = ChartResolver()
         resolved = resolver.resolve_all(distribution.charts)

@@ -59,9 +59,9 @@ rejected) and `local_inputs.py` for Bindings.
   requests separately require `GH_TOKEN`; the same token can supply both, with
   repository read access and Actions write access when a chart build is dispatched.
 - Terraform runs with a fixed set of environment variables, a temporary `HOME` and
-  temporary Terraform configuration (`terraform.terraform_environment`). The only
-  credential passed through is `SSH_AUTH_SOCK`, when it is set, so Terraform can
-  fetch Kind wrappers with a `git::ssh` source. Providers are cached under
+  temporary Terraform configuration (`terraform.terraform_environment`). Only
+  standalone apply and destroy pass through `SSH_AUTH_SOCK`, when it is set.
+  Providers are cached under
   `${XDG_CACHE_HOME:-~/.cache}/zep-dev/terraform-plugins`; the runtime root's lock
   file lives in the operational directory, so provider versions are fixed per
   Environment.
@@ -96,10 +96,10 @@ rejected) and `local_inputs.py` for Bindings.
 - Every selected chart whose revision has a Kind wrapper gets it applied, with the
   Application's `databases` connections, which may be none. For `local: true` the
   revision is the chart's checkout. For other Locators it is the commit recorded in
-  the published chart's `zepben.com/source-commit` annotation, which Terraform
-  fetches with a `git::` source. A wrapper applies a runtime contract, so a published
-  chart without `zepben.com/runtime-contract-ref`, or without its source commit, is
-  treated as having no wrapper and its repository is not fetched. Preflight refuses
+  the published chart's `zepben.com/source-commit` annotation. A wrapper applies a
+  runtime contract, so a published chart without `zepben.com/runtime-contract-ref`,
+  or without its source commit, is treated as having no wrapper and its repository
+  is not fetched. Preflight refuses
   `databases` declared for an Application whose wrapper cannot be located, and a
   commit that is not on a branch or tag.
 - On reuse, a supporting Helm release that is absent or `uninstalled` is installed, one

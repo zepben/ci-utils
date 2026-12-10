@@ -5,10 +5,12 @@ Build uses resolve and ensure: package local charts, or start CI for missing
 PR/branch/commit charts. Local packaging is in local_charts; GitHub HTTP is in github_api.
 """
 
+import errno
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from collections.abc import Callable
@@ -190,6 +192,35 @@ class GitCache:
             )
         return commit
 
+    def export(self, repo: Path, commit: str, path: str) -> Path:
+        """Return `path` from a trusted commit, extracted beside the Git cache.
+
+        A commit's tree never changes, so each commit is extracted once and reused.
+        """
+        destination = self.root.parent / "git-exports" / repo.name / commit
+        if not destination.is_dir():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = Path(
+                tempfile.mkdtemp(prefix=f".{commit}-", dir=destination.parent)
+            )
+            try:
+                archive = temporary / "chart.tar"
+                self.git("archive", f"--output={archive}", commit, path, cwd=repo)
+                with tarfile.open(archive) as tar:
+                    tar.extractall(temporary / "tree", filter="data")
+                try:
+                    (temporary / "tree").rename(destination)
+                except OSError as error:
+                    # Another Environment may have published this commit first.
+                    if (
+                        error.errno not in (errno.EEXIST, errno.ENOTEMPTY)
+                        or not (destination / path).exists()
+                    ):
+                        raise
+            finally:
+                shutil.rmtree(temporary, ignore_errors=True)
+        return destination / path
+
     def default_branch(self, repo: Path) -> str:
         output = self.git("ls-remote", "--symref", "origin", "HEAD", cwd=repo)
         for line in output.splitlines():
@@ -349,14 +380,18 @@ class ChartResolver:
 
     def kind_wrapper(
         self, ref: ChartRef, published: ChartMetadata | None
-    ) -> Path | str | None:
-        """Return the Terraform source of the Kind wrapper at the chart's revision.
+    ) -> Path | None:
+        """Return the directory of the Kind wrapper at the chart's revision.
 
         None when that revision has no wrapper. A wrapper applies a runtime
         contract, so a published chart without one has no wrapper and is not
-        fetched; nor is a chart published without its source commit.
+        fetched; nor is a chart published without its source commit. A published
+        chart's whole chart directory is exported from the Git cache, so the
+        wrapper's relative references within it resolve and Terraform needs no
+        Git access.
         """
-        path = f"helm/charts/{ref.name}/{KIND_WRAPPER}"
+        chart = f"helm/charts/{ref.name}"
+        path = f"{chart}/{KIND_WRAPPER}"
         match ref:
             case LocalChartRef():
                 module = ref.repo / path
@@ -368,15 +403,13 @@ class ChartResolver:
                     return None
                 cache, _api = self.services()
                 repo = cache.ensure_repo(ref.name)
-                cache.trusted_commit(repo, commit)
+                # The validated full SHA, never the raw annotation, names the export.
+                commit = cache.trusted_commit(repo, commit)
                 try:
                     cache.git("cat-file", "-e", f"{commit}:{path}", cwd=repo)
                 except subprocess.CalledProcessError:
                     return None
-                return (
-                    f"git::ssh://git@github.com/zepben/{REPOSITORIES[ref.name]}.git"
-                    f"//{path}?ref={commit}"
-                )
+                return cache.export(repo, commit, chart) / KIND_WRAPPER
             case _:
                 assert_never(ref)
 

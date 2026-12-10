@@ -47,7 +47,7 @@ class RuntimeModule(TypedDict):
 class RuntimeApplication:
     application: ChartName
     databases: dict[str, DatabaseConnection]
-    module: Path | str
+    module: Path
 
 
 def runtime_state(target: ExecutionTarget) -> Path:
@@ -83,7 +83,7 @@ def database_connection(
 def resolve_runtime_applications(
     target: ExecutionTarget,
     template: EnvironmentTemplate,
-    kind_wrappers: Mapping[ChartName, Path | str],
+    kind_wrappers: Mapping[ChartName, Path],
 ) -> tuple[RuntimeApplication, ...]:
     """One runtime application per located Kind wrapper; `databases` may be empty."""
     applications: list[RuntimeApplication] = []
@@ -108,13 +108,9 @@ def generate_runtime_root(
     inputs: dict[ChartName, dict[str, DatabaseConnection]] = {}
     for application in applications:
         app = application.application
-        match application.module:
-            case Path():
-                source = os.path.relpath(application.module, start=root)
-                if not source.startswith("."):
-                    source = f"./{source}"
-            case str():
-                source = application.module
+        source = os.path.relpath(application.module, start=root)
+        if not source.startswith("."):
+            source = f"./{source}"
         modules[f"{app}_runtime_contract"] = {
             "source": source,
             "namespace": "${var.namespace}",
@@ -163,7 +159,9 @@ def generate_runtime_root(
 
 
 @contextmanager
-def terraform_environment(target: ExecutionTarget) -> Generator[dict[str, str]]:
+def terraform_environment(
+    target: ExecutionTarget, *, forward_ssh_agent: bool
+) -> Generator[dict[str, str]]:
     with TemporaryDirectory(prefix="zep-dev-terraform-") as temporary_directory:
         temporary_root = Path(temporary_directory)
         home = temporary_root / "home"
@@ -184,8 +182,7 @@ def terraform_environment(target: ExecutionTarget) -> Generator[dict[str, str]]:
             "TF_CLI_CONFIG_FILE": str(cli_config),
             "TF_PLUGIN_CACHE_DIR": str(plugins),
         }
-        # Kind wrappers are fetched from GitHub over SSH, which needs the user's agent.
-        if agent := os.environ.get("SSH_AUTH_SOCK"):
+        if forward_ssh_agent and (agent := os.environ.get("SSH_AUTH_SOCK")):
             env["SSH_AUTH_SOCK"] = agent
         yield env
 
@@ -198,12 +195,17 @@ def terraform_init(root: Path, env: Mapping[str, str]) -> None:
 
 
 def _apply_with_state(
-    target: ExecutionTarget, root: Path, namespace: str, state: Path
+    target: ExecutionTarget,
+    root: Path,
+    namespace: str,
+    state: Path,
+    *,
+    forward_ssh_agent: bool,
 ) -> Path:
     if state.is_symlink():
         raise ZepDevError(f"Terraform state is a symlink: {state}")
     state.parent.mkdir(parents=True, exist_ok=True)
-    with terraform_environment(target) as env:
+    with terraform_environment(target, forward_ssh_agent=forward_ssh_agent) as env:
         terraform_init(root, env)
         execute(
             "terraform",
@@ -225,7 +227,9 @@ def apply_terraform(target: ExecutionTarget, root: Path, namespace: str) -> Path
     if not absolute_root.is_dir():
         raise ZepDevError(f"Terraform root does not exist: {absolute_root}")
     state = target.standalone_state(absolute_root, valid_namespace)
-    return _apply_with_state(target, absolute_root, valid_namespace, state)
+    return _apply_with_state(
+        target, absolute_root, valid_namespace, state, forward_ssh_agent=True
+    )
 
 
 def destroy_terraform(target: ExecutionTarget, root: Path, namespace: str) -> None:
@@ -238,7 +242,7 @@ def destroy_terraform(target: ExecutionTarget, root: Path, namespace: str) -> No
         raise ZepDevError(f"Terraform state is a symlink: {state}")
     if not state.is_file():
         raise ZepDevError(f"Terraform state does not exist: {state}")
-    with terraform_environment(target) as env:
+    with terraform_environment(target, forward_ssh_agent=True) as env:
         terraform_init(absolute_root, env)
         execute(
             "terraform",
@@ -260,4 +264,6 @@ def apply_runtime(
     if not applications and not runtime_state(target).is_file():
         return None
     root = generate_runtime_root(target, applications)
-    return _apply_with_state(target, root, target.namespace, runtime_state(target))
+    return _apply_with_state(
+        target, root, target.namespace, runtime_state(target), forward_ssh_agent=False
+    )

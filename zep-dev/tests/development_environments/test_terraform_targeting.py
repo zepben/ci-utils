@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.support.execution import FakeExecuteFactory
+from tests.support.execution import ExecuteHook, FakeExecuteFactory
 from zep_dev.development_environments import terraform
 from zep_dev.development_environments.target import execution_target
 from zep_dev.development_environments.templates import EnvironmentTemplate
@@ -94,23 +94,6 @@ def test_runtime_root_targets_provider_and_preserves_state(
     assert "module" not in json.loads((root / "main.tf.json").read_text())
 
 
-def test_published_chart_kind_wrapper_is_a_git_source_passed_unchanged(
-    tmp_path: Path, basic_template: dict[str, Any]
-) -> None:
-    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
-    template = database_template(basic_template)
-    source = (
-        "git::ssh://git@github.com/zepben/evolve-app-server.git"
-        "//helm/charts/eas/kind-runtime-contract?ref=" + "a" * 40
-    )
-    applications = terraform.resolve_runtime_applications(
-        target, template, {"eas": source}
-    )
-    root = terraform.generate_runtime_root(target, applications)
-    config = json.loads((root / "main.tf.json").read_text())
-    assert config["module"]["eas_runtime_contract"]["source"] == source
-
-
 def test_standalone_state_and_subprocess_are_environment_scoped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,6 +133,36 @@ def test_standalone_state_and_subprocess_are_environment_scoped(
     assert plugins.is_dir()
     assert os.environ["KUBECONFIG"] == "/hostile/default"
     assert len(fake.calls_for("terraform", f"-chdir={root}", "apply")) == 2
+
+
+def test_only_standalone_terraform_receives_the_callers_ssh_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_execute: FakeExecuteFactory
+) -> None:
+    agent = "/run/user/1000/ssh-agent.sock"
+    monkeypatch.setenv("SSH_AUTH_SOCK", agent)
+    target = execution_target("integration", environ={"XDG_STATE_HOME": str(tmp_path)})
+    root = tmp_path / "standalone"
+    root.mkdir()
+
+    def receives(expected: str | None) -> ExecuteHook:
+        def check(_args: tuple[str, ...], kwargs: dict[str, object]) -> None:
+            env = kwargs["env"]
+            assert isinstance(env, dict)
+            assert env.get("SSH_AUTH_SOCK") == expected
+
+        return check
+
+    fake = (
+        fake_execute(terraform)
+        .on("terraform", f"-chdir={root}", hook=receives(agent))
+        .on("terraform", f"-chdir={target.runtime_root}", hook=receives(None))
+    )
+    terraform.apply_terraform(target, root, "test").write_text("{}")
+    terraform.destroy_terraform(target, root, "test")
+    terraform.apply_runtime(target, [terraform.RuntimeApplication("eas", {}, tmp_path)])
+
+    assert fake.calls_for("terraform", f"-chdir={root}")
+    assert fake.calls_for("terraform", f"-chdir={target.runtime_root}")
 
 
 def test_destroy_cleans_only_selected_standalone_state(
@@ -242,16 +255,3 @@ def test_runtime_applies_empty_module_set_when_state_remains(
         len(fake.calls_for("terraform", f"-chdir={target.runtime_root}", "apply")) == 1
     )
     assert state.read_text() == "preserve"
-
-
-@pytest.mark.parametrize("agent", ["/run/user/1000/ssh-agent.sock", None])
-def test_terraform_receives_the_ssh_agent_only_when_one_is_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str | None
-) -> None:
-    if agent is None:
-        monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
-    else:
-        monkeypatch.setenv("SSH_AUTH_SOCK", agent)
-    target = execution_target("first", environ={"XDG_STATE_HOME": str(tmp_path)})
-    with terraform.terraform_environment(target) as env:
-        assert env.get("SSH_AUTH_SOCK") == agent

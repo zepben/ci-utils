@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -148,23 +150,52 @@ def published_at(commit: str) -> ChartMetadata:
     )
 
 
-def test_published_chart_kind_wrapper_is_fetched_at_its_source_commit(
+def test_published_chart_kind_wrapper_is_exported_with_its_chart_at_its_source_commit(
     repository: tuple[Path, Path],
 ) -> None:
     _remote, work = repository
-    wrapper = work / "helm/charts/eas/kind-runtime-contract"
-    wrapper.mkdir(parents=True)
-    (wrapper / "main.tf").write_text("", encoding="utf-8")
+    chart = work / "helm/charts/eas"
+    (chart / "kind-runtime-contract").mkdir(parents=True)
+    (chart / "kind-runtime-contract/main.tf").write_text("wrapper", encoding="utf-8")
+    (chart / "runtime-contract/eas").mkdir(parents=True)
+    (chart / "runtime-contract/eas/main.tf").write_text("contract", encoding="utf-8")
     git("-C", str(work), "add", "helm")
     git("-C", str(work), "commit", "-m", "kind wrapper")
     git("-C", str(work), "push", "origin", "main")
     commit = git("-C", str(work), "rev-parse", "HEAD")
+    (chart / "kind-runtime-contract/main.tf").write_text("later", encoding="utf-8")
+    git("-C", str(work), "commit", "-am", "later kind wrapper")
+    git("-C", str(work), "push", "origin", "main")
     ref = VersionChartRef(name="eas", version="1.2.3")
 
-    assert git_cache.ChartResolver().kind_wrapper(ref, published_at(commit)) == (
-        "git::ssh://git@github.com/zepben/evolve-app-server.git"
-        f"//helm/charts/eas/kind-runtime-contract?ref={commit}"
-    )
+    wrapper = git_cache.ChartResolver().kind_wrapper(ref, published_at(commit))
+
+    assert wrapper is not None
+    assert (wrapper / "main.tf").read_text(encoding="utf-8") == "wrapper"
+    assert (wrapper / "../runtime-contract/eas/main.tf").read_text(
+        encoding="utf-8"
+    ) == "contract"
+
+
+def test_concurrent_exports_of_one_commit_reuse_the_completed_tree(
+    repository: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _remote, work = repository
+    cache = git_cache.GitCache()
+    commit = cache.commit(work, "HEAD")
+    both_extracted = Barrier(2, timeout=10)
+    rename = Path.rename
+
+    def publish(tree: Path, destination: Path) -> Path:
+        both_extracted.wait()
+        return rename(tree, destination)
+
+    monkeypatch.setattr(Path, "rename", publish)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        exports = [pool.submit(cache.export, work, commit, "file") for _ in range(2)]
+    first, second = (export.result() for export in exports)
+    assert first == second
+    assert first.read_text() == "one"
 
 
 def test_published_chart_without_kind_wrapper_at_its_source_commit_has_none(

@@ -21,6 +21,7 @@ from zep_dev.charts.published import CHART_OCI_PREFIX, published_chart_metadata
 from zep_dev.charts.runtime_contract import RUNTIME_CONTRACT_REF_ANNOTATION
 from zep_dev.charts.version import SOURCE_COMMIT_ANNOTATION, calculate_chart_version
 from zep_dev.development_environments.distributions import (
+    APPLICATION_REPOSITORIES,
     GHCR_REGISTRY,
     BranchLocator,
     ChartLocator,
@@ -49,14 +50,6 @@ _POLL_INTERVAL = 30
 _PROGRESS_INTERVAL = 5 * 60
 _TIMEOUT = 60 * 60
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
-
-REPOSITORIES: dict[ChartName, str] = {
-    "ewb": "energy-workbench-server",
-    "eas": "evolve-app-server",
-    "hcs": "hosting-capacity-service",
-    "eas-web-client": "evolve-web-app",
-    "metric-collector": "metric-collector",
-}
 
 KIND_WRAPPER = "kind-runtime-contract"
 
@@ -117,7 +110,7 @@ class GitCache:
         return f"git@github.com:zepben/{repo_name}.git"
 
     def ensure_repo(self, name: ChartName) -> Path:
-        repo_name = REPOSITORIES[name]
+        repo_name = APPLICATION_REPOSITORIES[name]
         path = self.root / repo_name
         remote = self.remote(repo_name)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -275,7 +268,7 @@ class ChartResolver:
         match locator:
             case LocalLocator():
                 ref = resolve_local_chart(
-                    name, f"{GHCR_REGISTRY}/zepben/{REPOSITORIES[name]}"
+                    name, f"{GHCR_REGISTRY}/zepben/{APPLICATION_REPOSITORIES[name]}"
                 )
                 self.report(f"  resolved local {ref.label()} from {ref.repo}")
                 return ref
@@ -283,7 +276,7 @@ class ChartResolver:
                 return VersionChartRef(name=name, version=locator.version)
             case PullRequestLocator():
                 cache, api = self.services()
-                repo_name = REPOSITORIES[name]
+                repo_name = APPLICATION_REPOSITORIES[name]
                 self.report(f"  resolving {name} PR #{locator.pullRequest}")
                 expected = api.pr_head(repo_name, locator.pullRequest)
                 repo = cache.ensure_repo(name)
@@ -291,14 +284,14 @@ class ChartResolver:
                 source: Literal["pullRequest", "branch", "commit"] = "pullRequest"
             case BranchLocator():
                 cache, api = self.services()
-                repo_name = REPOSITORIES[name]
+                repo_name = APPLICATION_REPOSITORIES[name]
                 self.report(f"  resolving {name} branch {locator.branch}")
                 repo = cache.ensure_repo(name)
                 sha = cache.branch_commit(repo, locator.branch)
                 source = "branch"
             case CommitLocator():
                 cache, api = self.services()
-                repo_name = REPOSITORIES[name]
+                repo_name = APPLICATION_REPOSITORIES[name]
                 repo = cache.ensure_repo(name)
                 self.report(f"  verifying {name} commit {locator.commit}")
                 sha = cache.trusted_commit(repo, locator.commit)
@@ -373,8 +366,9 @@ class ChartResolver:
                     cache.git("cat-file", "-e", f"{commit}:{path}", cwd=repo)
                 except subprocess.CalledProcessError:
                     return None
+                repo_name = APPLICATION_REPOSITORIES[ref.name]
                 return (
-                    f"git::ssh://git@github.com/zepben/{REPOSITORIES[ref.name]}.git"
+                    f"git::ssh://git@github.com/zepben/{repo_name}.git"
                     f"//{path}?ref={commit}"
                 )
             case _:

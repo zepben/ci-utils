@@ -1,9 +1,10 @@
-"""Distribution schema, chart selections, and application ordering."""
+"""Distribution schema, Applications and their repositories, and chart selections."""
 
 from collections.abc import Iterator
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -13,7 +14,24 @@ from pydantic import (
 
 from zep_dev.development_environments.names import NonEmptyStr
 
-type ChartName = Literal["ewb", "eas", "hcs", "eas-web-client", "metric-collector"]
+APPLICATION_REPOSITORIES: dict[str, str] = {
+    "ewb": "energy-workbench-server",
+    "eas": "evolve-app-server",
+    "hcs": "hosting-capacity-service",
+    "eas-web-client": "evolve-web-app",
+    "metric-collector": "metric-collector",
+    "temporal-platform-worker": "temporal-platform-worker",
+}
+
+
+def _known_application(name: str) -> str:
+    if name not in APPLICATION_REPOSITORIES:
+        known = ", ".join(APPLICATION_REPOSITORIES)
+        raise ValueError(f"unknown Application {name!r}; expected one of {known}")
+    return name
+
+
+type ChartName = Annotated[str, AfterValidator(_known_application)]
 
 GHCR_REGISTRY = "ghcr.io"
 APP_HELM_TIMEOUT = "10m"

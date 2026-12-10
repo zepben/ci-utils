@@ -89,9 +89,18 @@ def ensure_namespace(target: ExecutionTarget, namespace: str) -> None:
         kubectl(target, "create", "namespace", namespace)
 
 
+# Cloud StorageClass names that charts and generated workloads hardcode, backed by Kind's local-path provisioner:
+# ebs-sc on AWS, managed and managed-csi on Azure.
+_BUILTIN_STORAGE_CLASSES = (
+    "storageclass-ebs-sc.yaml",
+    "storageclass-managed.yaml",
+    "storageclass-managed-csi.yaml",
+)
+
+
 def apply_builtin_storage_classes(target: ExecutionTarget) -> None:
     resources = files("zep_dev.resources")
-    for name in ("storageclass-ebs-sc.yaml", "storageclass-managed-csi.yaml"):
+    for name in _BUILTIN_STORAGE_CLASSES:
         with as_file(resources.joinpath(name)) as path:
             kubectl(target, "apply", "-f", str(path))
 

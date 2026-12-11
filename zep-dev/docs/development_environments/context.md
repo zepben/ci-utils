@@ -39,7 +39,8 @@ context identified here.
 
 Behavior that must survive a change. Rules about field validity are not repeated
 here: read `EnvironmentTemplate.valid_references` and `templates.validate_distribution`
-for Template and Distribution cross-references, `distributions.ChartLocator` (a
+for Template and Distribution cross-references, `distributions.ChartName` (a
+chart name is a key of `APPLICATION_REPOSITORIES`), `distributions.ChartLocator` (a
 Locator has exactly one field), `documents.UniqueKeyLoader` (duplicate YAML keys are
 rejected) and `local_inputs.py` for Bindings.
 
@@ -248,7 +249,7 @@ creation and lives in `chart_sources.py`.
 | --- | --- |
 | `names.py` | Environment, Kubernetes and Helm release name rules |
 | `templates.py`, `services.py` | Template and supporting-service schemas, cross-reference rules |
-| `distributions.py` | Distribution schema, Locators |
+| `distributions.py` | Distribution schema, Locators, Application repositories |
 | `bindings.py` | Bindings schema |
 | `chart_sources.py` | Locator resolution, OCI checks, Kind wrapper location, Distribution build (and a generic Git cache) |
 | `lifecycle.py` | Preflight, creation plan, create, reuse, destroy, list, kubeconfig |
@@ -290,8 +291,10 @@ These tests stub cluster and network boundaries. Separately, `make integration-t
 creates the example Environment with Kind and Helm, then connects to PostgreSQL
 at the address from `environment describe`. It does not exercise Kind wrappers.
 
-## Adding service kinds
+## Adding kinds
 
+- **Application:** add its chart name and source repository to
+  `distributions.APPLICATION_REPOSITORIES`.
 - **Supporting service:** add its schema to `SupportingService`, implement its
   integration, and add a case in `lifecycle.provision_services`.
 - **Database service:** add a schema with `database`, `databases`, `owner` and

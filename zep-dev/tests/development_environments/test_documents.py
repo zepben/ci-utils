@@ -7,6 +7,7 @@ import pytest
 
 from tests.support.fixtures import WriteDistribution
 from zep_dev.development_environments.documents import (
+    load_distribution,
     load_template,
     load_yaml,
 )
@@ -22,6 +23,15 @@ from zep_dev.development_environments.documents import (
 def test_duplicate_yaml_keys_are_rejected_before_validation(source: str) -> None:
     with pytest.raises(ValueError, match="duplicate YAML mapping key"):
         load_yaml(StringIO(source))
+
+
+def test_unknown_application_is_rejected_in_distribution(tmp_path: Path) -> None:
+    path = tmp_path / "dist.yaml"
+    path.write_text(
+        "metadata: {name: one}\ncharts: {ewbb: {version: 1.0.0}}\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="unknown Application 'ewbb'"):
+        load_distribution(path)
 
 
 def test_distribution_is_template_relative_and_cross_namespace_cnpg_is_valid(

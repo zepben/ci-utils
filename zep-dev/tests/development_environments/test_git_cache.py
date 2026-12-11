@@ -7,6 +7,7 @@ from zep_dev.charts.metadata import ChartMetadata
 from zep_dev.charts.version import calculate_chart_version
 from zep_dev.development_environments import chart_sources as git_cache
 from zep_dev.development_environments.chart_sources import VersionChartRef
+from zep_dev.development_environments.distributions import APPLICATION_REPOSITORIES
 from zep_dev.errors import ZepDevError
 
 
@@ -29,7 +30,7 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     git("-C", str(work), "tag", "v1.2.3")
     git("-C", str(work), "push", "origin", "main", "--tags")
     gitconfig = tmp_path / "gitconfig"
-    for name in git_cache.REPOSITORIES.values():
+    for name in APPLICATION_REPOSITORIES.values():
         git(
             "config",
             "--file",

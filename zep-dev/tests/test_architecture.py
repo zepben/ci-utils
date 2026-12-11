@@ -1,4 +1,4 @@
-"""Dependency rules for configuration, workflows, and integrations."""
+"""Dependency rules for configuration, lifecycle, and integrations."""
 
 import ast
 from importlib.util import resolve_name
@@ -84,7 +84,7 @@ def test_managed_tool_support_does_not_import_command_execution() -> None:
     )
 
 
-def test_configuration_does_not_import_effects_or_workflows() -> None:
+def test_configuration_does_not_import_effects_or_lifecycle() -> None:
     effects = {"click", "os", "requests", "socket", "subprocess", "sys"}
     violations = [
         f"{module_name(path)} -> {name}"

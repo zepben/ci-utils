@@ -36,9 +36,12 @@ behaviour or naming things:
   messages and documentation. Test names state the rule they protect.
 - Keep external terminology unchanged, including Distribution and application names
   such as EWB, EAS, HCS and web client.
-- When changing a concept or rule, update the relevant context document (rules and
-  tests) or ubiquitous language (terms and code anchors) in the same change.
-  Prefer a validator or test for each rule.
+- When a rule or term changes, make the smallest edit to the context document or
+  ubiquitous language that keeps it true: delete or shorten false statements, and
+  do not describe the implementation. Protect a rule with a validator or with an
+  assertion in the existing test for that subject; read the test file and its
+  conftest first, reuse their fixtures, and assert that faked calls happen.
+  Do not edit changelog.md unless asked.
 - Keep CLIs thin and behaviour callable without Click. Development Environments
   configuration does no I/O; its integrations never import lifecycle or CLI code.
 - Add capability-named modules and tests. Do not introduce layers or generic task

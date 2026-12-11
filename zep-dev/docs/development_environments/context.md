@@ -30,7 +30,8 @@ context identified here.
 
 | Context, dependency or consumer | Direction | Relationship |
 | --- | --- | --- |
-| Kind, kubectl, Helm, Terraform, Podman/Docker, GHCR/OCI, GitHub API and Actions, and application Kind wrappers | Upstream | Integrations translate between the Environment model and these tools' commands and formats, keeping tool details out of the model. |
+| Kind, kubectl, Helm, Terraform, Podman/Docker, GHCR/OCI, GitHub API and Actions | Upstream | Integrations translate between the Environment model and these tools' commands and formats, keeping tool details out of the model. |
+| Application Kind wrappers | Both | zep-dev fixes a wrapper's inputs: `namespace` and a `databases` map of `host`, `port`, `name`, `username` and `password`. Each wrapper chooses its database keys, which the Application's `databases` entries in the Template must supply. |
 | Application teams' integration tests, CI jobs | Downstream | Consume `environment describe` JSON and the kubeconfig path (see Contracts and limits). |
 | [CI](../ci/context.md) (`zep-dev ci ...`) | Separate bounded context | Owns repository checks and maintenance. Neither context imports the other; both may use shared infrastructure. |
 | Chart commands (`zep-dev chart ...`), tool installation | Outside both bounded contexts | Must not import this package. In chart commands, "chart" means a directory under a Helm directory. |
@@ -126,14 +127,15 @@ rejected) and `local_inputs.py` for Bindings.
 - Code outside the CLI modules does not import Click or CLI modules.
 - Configuration modules (`templates`, `bindings`, `names`, `services`,
   `distributions`) read no files, run no commands and make no network requests.
-- Integrations do not import `lifecycle` or CLI code.
+- Integrations, every other module except `lifecycle` and `cli`, do not import
+  `lifecycle` or CLI code.
 - Nothing outside this package imports it, except `zep_dev/cli.py`, which registers its
   commands.
 - Kubernetes observation does not depend on image warm-up policy. Archive operations
   do not depend on warm-up or chart rendering.
 
-Workflows call configuration and integrations. Integrations may use configuration
-and each other. The CLI parses arguments and calls workflows or integrations.
+`lifecycle` calls configuration and integrations. Integrations may use configuration
+and each other. The CLI parses arguments and calls `lifecycle` or integrations.
 
 **Failures** (tests: `tests/cli/test_errors.py`)
 
@@ -261,7 +263,7 @@ creation and lives in `chart_sources.py`.
 | `image_warm_up.py` | Required-image discovery during preflight; image warm-up and its completion and failure policy during provisioning |
 | `images.py` | Listing cluster images and loading or exporting image archives |
 | `discovery.py`, `diagnostics.py` | Describing a live Environment (`environment describe`), failure diagnostics |
-| `cli.py` | Arguments, calling workflows, output |
+| `cli.py` | Arguments, calling `lifecycle` and integrations, output |
 | `documents.py`, `registry_config.py` | Duplicate-safe YAML loading, registry authentication configuration |
 
 Generated payload types live with their integration. A database service's provider

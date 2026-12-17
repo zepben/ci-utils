@@ -1,0 +1,68 @@
+# The Sandbox image: everything a Sandbox runs, and nothing of zep-dev's behaviour (zep-dev passes
+# its VM keeper, settings and Git credential helper when it creates a Sandbox). Built by build.sh.
+# Layers go from least to most often changed, so a routine rebuild changes only the Agents layer.
+FROM fedora:44
+
+# Toolchain, without desktop tools a Sandbox cannot use (wl-copy, openssh-server).
+RUN rpm --import https://yum.corretto.aws/corretto.key \
+ && curl -fsSL -o /etc/yum.repos.d/corretto.repo https://yum.corretto.aws/corretto.repo
+COPY dev-packages.txt vm-and-tool-packages.txt /tmp/
+RUN dnf install -y $(cat /tmp/dev-packages.txt /tmp/vm-and-tool-packages.txt) && dnf clean all
+
+ARG ACTIONLINT_VERSION=1.7.12
+ARG ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+RUN cd /tmp \
+ && curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+ && echo "${ACTIONLINT_SHA256}  actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" | sha256sum -c - \
+ && tar -xzf "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint \
+ && install -m 555 actionlint /usr/local/bin/actionlint \
+ && rm -f actionlint "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+
+# The VM: the qemu x86_64 disk of quay.io/podman/machine-os:5.8, matching Fedora 44's Podman 5.8.
+# Move it only with Podman's minor version: `skopeo inspect --raw` the machine-os:<minor> manifest
+# and take the qemu x86_64 layer digest.
+ARG VM_DISK_DIGEST=sha256:2d7360ccc2532d58c8647f9d9e32b3da331d77cd1f9d9346633acd421089f885
+ADD --checksum=${VM_DISK_DIGEST} --chmod=0644 https://quay.io/v2/podman/machine-os/blobs/${VM_DISK_DIGEST} \
+    /usr/share/zep-dev/podman-machine.x86_64.qemu.qcow2.zst
+# OpenShell's seccomp filter blocks memfd_create; this wrapper backs guest RAM with a tmpfs file.
+COPY --chmod=0755 qemu-system-x86_64 /usr/local/libexec/podman/qemu-system-x86_64
+
+# The Sandbox user. No other home directory: one on a Checkout's path, owned by a uid that is not
+# dev's inside the Sandbox, would hide the Checkout. uid 1000 matches the OpenShell gateway's
+# userns keep-id:uid=1000, which maps every Developer's own uid to it.
+RUN useradd -u 1000 -m -s /bin/bash dev \
+ && mkdir -p /run/user/1000 /home/dev/.config/containers \
+ && chown dev: /run/user/1000 /home/dev/.config /home/dev/.config/containers
+
+# Agents, root-owned under /opt: network rules match programs by path, so an Agent that could
+# overwrite one would get its network access.
+# harness finds the real claude and opencode on PATH and skips its own generated launchers.
+ARG HARNESS_VERSION
+ARG CLAUDE_VERSION
+ENV UV_PYTHON_INSTALL_DIR=/opt/agents/python UV_TOOL_DIR=/opt/agents/tools UV_TOOL_BIN_DIR=/opt/agents/bin \
+    UV_PYTHON_PREFERENCE=only-managed
+# Fedora's uv sets Python downloads to manual, so the interpreter is installed explicitly.
+RUN --mount=type=secret,id=codeartifact \
+    uv python install 3.13 \
+ && UV_INDEX_URL="https://aws:$(cat /run/secrets/codeartifact)@neara-990076973628.d.codeartifact.ap-southeast-2.amazonaws.com/pypi/neara-repository/simple/" \
+    uv tool install --python 3.13 "neara-harness==${HARNESS_VERSION}" \
+ && rm -rf /root/.cache/uv
+COPY --from=claude --chmod=0755 ${CLAUDE_VERSION} /opt/agents/claude/${CLAUDE_VERSION}
+COPY --from=opencode --chmod=0755 opencode /opt/agents/opencode/opencode
+COPY --chmod=0755 claude-via-proxy /opt/agents/bin/claude-via-proxy
+RUN ln -s /opt/agents/claude/${CLAUDE_VERSION} /opt/agents/bin/claude \
+ && ln -s /opt/agents/opencode/opencode /opt/agents/bin/opencode
+# harness's model descriptor; refreshing it needs an AWS SSO session, which a Sandbox does not have.
+COPY --from=harness-cache --chown=1000:1000 descriptor.json descriptor.etag /home/dev/.cache/neara-harness/
+
+ENV PATH=/opt/agents/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
+    DISABLE_AUTOUPDATER=1 \
+    XDG_RUNTIME_DIR=/run/user/1000 \
+    ZEP_DEV_VM_DISK=/usr/share/zep-dev/podman-machine.x86_64.qemu.qcow2.zst
+# The contract with zep-dev, which refuses an image without it: the user, the paths and ENV above,
+# the VM packages, and a JDK's keytool (the VM keeper builds a trust store at every start).
+# Change the number with zep-dev's SANDBOX_IMAGE_CONTRACT.
+LABEL com.zepben.zep-dev.sandbox-image=1
+USER 1000
+WORKDIR /home/dev
+ENTRYPOINT []

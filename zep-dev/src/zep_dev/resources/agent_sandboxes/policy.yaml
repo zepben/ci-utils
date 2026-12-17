@@ -1,0 +1,75 @@
+# The Sandbox policy: OpenShell's default filesystem access plus what an interactive session and the VM need.
+# zep_dev.agent_sandboxes.sandbox_policy adds the runtime directory, the VM memory directory and each Checkout.
+# Agent hosts, and every host a credential is sent to, come from the OpenShell provider profiles attached to the Sandbox.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /bin
+    - /usr
+    - /lib
+    - /lib64
+    - /proc
+    - /etc
+    - /var/log
+    - /opt
+    - /dev/urandom
+    - /dev/random
+    - /dev/zero
+  read_write:
+    - /tmp
+    - /dev/null
+    - /dev/tty
+    # Terminals: VS Code's node-pty and `ssh -t` open /dev/ptmx (a symlink to pts/ptmx) and a /dev/pts/N slave.
+    - /dev/pts
+    - /dev/ptmx
+    # POSIX shared memory for Node and the JVM.
+    - /dev/shm
+    # KVM for the VM (K1).
+    - /dev/kvm
+landlock:
+  compatibility: hard_requirement
+network_policies:
+  container_registries:
+    name: container-registries
+    # Relayed by hostname without TLS termination: no credentials here. ghcr.io carries one, so it is
+    # in the GitHub provider profile instead; its blobs come from pkg-containers, below.
+    endpoints:
+      - {host: quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn01.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn02.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn03.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn04.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn05.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn06.quay.io, port: 443, protocol: tcp, tls: skip}
+      - {host: registry-1.docker.io, port: 443, protocol: tcp, tls: skip}
+      - {host: auth.docker.io, port: 443, protocol: tcp, tls: skip}
+      - {host: production.cloudfront.docker.com, port: 443, protocol: tcp, tls: skip}
+      - {host: production.cloudflare.docker.com, port: 443, protocol: tcp, tls: skip}
+      - {host: docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com, port: 443, protocol: tcp, tls: skip}
+      - {host: pkg-containers.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
+    binaries: [{path: /**}]
+  packages_and_tools:
+    name: packages-and-tools
+    # No credentials here, so relayed by hostname without TLS termination: works for sandbox and VM clients,
+    # and Java validates real certificates with its own trust store (K6 tests this).
+    # Nexus carries one, so it is in the Nexus provider profile instead.
+    endpoints:
+      - {host: pypi.org, port: 443, protocol: tcp, tls: skip}
+      - {host: files.pythonhosted.org, port: 443, protocol: tcp, tls: skip}
+      - {host: cloudnative-pg.github.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cloudnative-pg.io, port: 443, protocol: tcp, tls: skip}
+      - {host: release-assets.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
+      - {host: objects.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
+      - {host: codeload.github.com, port: 443, protocol: tcp, tls: skip}
+      - {host: repo.maven.apache.org, port: 443, protocol: tcp, tls: skip}
+      - {host: repo1.maven.org, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn.amazonlinux.com, port: 443, protocol: tcp, tls: skip}
+      - {host: get.helm.sh, port: 443, protocol: tcp, tls: skip}
+      - {host: releases.hashicorp.com, port: 443, protocol: tcp, tls: skip}
+      - {host: registry.terraform.io, port: 443, protocol: tcp, tls: skip}
+      - {host: kind.sigs.k8s.io, port: 443, protocol: tcp, tls: skip}
+      - {host: dl.k8s.io, port: 443, protocol: tcp, tls: skip}
+      - {host: cdn.dl.k8s.io, port: 443, protocol: tcp, tls: skip}
+    binaries: [{path: /**}]

@@ -1,0 +1,7 @@
+#!/bin/sh
+# VS Code's claudeCode.claudeProcessWrapper: the extension passes its bundled claude first, then the
+# arguments. Run harness's Claude Code through its local proxy instead: run directly, it sends the
+# credential as x-api-key, which OpenShell's LiteLLM provider does not replace
+# (credential_placement_mismatch); through the proxy it is a bearer header the provider replaces.
+shift
+exec harness run --via-proxy claudecode "$@"

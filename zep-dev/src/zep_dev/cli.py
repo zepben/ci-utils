@@ -6,6 +6,7 @@ from typing import override
 
 import click
 
+from zep_dev.agent_sandboxes.cli import sandbox
 from zep_dev.ci.cli import ci
 from zep_dev.development_environments.cli import (
     distribution,
@@ -99,4 +100,5 @@ cli.add_command(chart)
 cli.add_command(ci)
 cli.add_command(runtime_contract)
 cli.add_command(secrets_group)
+cli.add_command(sandbox)
 cli.add_command(terraform_group)

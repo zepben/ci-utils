@@ -1,0 +1,106 @@
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pydantic import SecretStr
+
+from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
+from zep_dev.agent_sandboxes.spec import (
+    SandboxImage,
+    SandboxName,
+    SandboxSpec,
+    VmReady,
+    VmStatus,
+)
+
+IMAGE = SandboxImage(ref="localhost/zep-dev-sandbox:1", id="sha256:" + "5a" * 32)
+
+
+@dataclass(frozen=True)
+class CreatedSandbox:
+    spec: SandboxSpec
+    policy: str
+    providers: tuple[str, ...]
+
+
+@dataclass
+class FakeOpenShell:
+    """Record OpenShell gateway state and operations without emulating its command line."""
+
+    gateway: Gateway = Gateway(name="zep-dev", bin_dir=Path("/fake/openshell/bin"))
+    sandboxes: dict[str, OpenShellSandbox] = field(default_factory=dict)
+    created: dict[str, CreatedSandbox] = field(default_factory=dict)
+    providers: set[str] = field(default_factory=set)
+    credentials: dict[str, dict[str, str]] = field(default_factory=dict)
+    vm_status: VmStatus = VmReady()
+    report_output: SandboxReport = SandboxReport({}, VmReady(), [])
+    events: list[tuple[str, str]] = field(default_factory=list)
+    fail_at: str | None = None
+
+    def record(self, operation: str, subject: str) -> None:
+        self.events.append((operation, subject))
+        if self.fail_at == operation:
+            raise RuntimeError(f"{operation} failed")
+
+    def operations(self) -> list[str]:
+        return [operation for operation, _ in self.events]
+
+    def ensure_running(self) -> Gateway:
+        self.record("gateway", self.gateway.name)
+        return self.gateway
+
+    def list_sandboxes(self, gateway: Gateway) -> list[OpenShellSandbox]:
+        self.record("list", gateway.name)
+        return list(self.sandboxes.values())
+
+    def find_sandbox(
+        self, gateway: Gateway, name: SandboxName
+    ) -> OpenShellSandbox | None:
+        self.record("find", name)
+        return self.sandboxes.get(name)
+
+    def provider_names(self, gateway: Gateway) -> list[str]:
+        return sorted(self.providers)
+
+    def create_provider(
+        self, gateway: Gateway, profile: str, credentials: Mapping[str, SecretStr]
+    ) -> None:
+        self.record("create-provider", profile)
+        self.providers.add(profile)
+        self.credentials[profile] = {
+            key: value.get_secret_value() for key, value in credentials.items()
+        }
+
+    def create_sandbox(
+        self,
+        gateway: Gateway,
+        spec: SandboxSpec,
+        *,
+        policy: Path,
+        providers: Sequence[str],
+        cpus: int,
+    ) -> None:
+        self.record("create", spec.name)
+        self.created[spec.name] = CreatedSandbox(
+            spec, policy.read_text(), tuple(providers)
+        )
+        self.sandboxes[spec.name] = OpenShellSandbox(name=spec.name, phase="Ready")
+
+    def wait_until_ready(self, gateway: Gateway, name: SandboxName) -> None:
+        self.record("wait-ready", name)
+
+    def wait_for_vm(self, gateway: Gateway, name: SandboxName) -> VmStatus:
+        self.record("wait-vm", name)
+        return self.vm_status
+
+    def report(self, gateway: Gateway, name: SandboxName) -> SandboxReport:
+        self.record("report", name)
+        return self.report_output
+
+    def ssh_config(self, gateway: Gateway, name: SandboxName) -> str:
+        self.record("ssh-config", name)
+        return f"Host openshell-{name}\n"
+
+    def delete_sandbox(self, gateway: Gateway, name: SandboxName) -> None:
+        self.record("delete", name)
+        del self.sandboxes[name]

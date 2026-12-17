@@ -269,7 +269,8 @@ Generated payload types live with their integration. A database service's provid
 module supplies its in-cluster address as `kubernetes.ServiceAddress`.
 
 Outside the package: `ci/` (the separate CI context); `infrastructure/` (shared
-command execution, managed tools, registry discovery and GitHub integration);
+command execution, managed tools and their installation, registry discovery and
+GitHub integration);
 `charts/` (shared chart metadata, versioning, runtime-contract references and chart
 helpers). `commands/chart/`, `commands/runtime_contract/` and `commands/tools/`
 retain the existing command implementations. The standalone CI Secret-file

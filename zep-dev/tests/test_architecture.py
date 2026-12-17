@@ -9,7 +9,9 @@ import pytest
 SRC = Path(__file__).resolve().parents[1] / "src/zep_dev"
 CONFIGURATION = {"templates", "bindings", "names", "services", "distributions"}
 ENVIRONMENTS = "zep_dev.development_environments"
-CONTEXTS = (ENVIRONMENTS, "zep_dev.ci")
+SANDBOXES = "zep_dev.agent_sandboxes"
+CONTEXTS = (ENVIRONMENTS, "zep_dev.ci", SANDBOXES)
+EFFECTS = {"click", "os", "requests", "socket", "subprocess", "sys"}
 
 
 def module_name(path: Path) -> str:
@@ -85,13 +87,12 @@ def test_managed_tool_support_does_not_import_command_execution() -> None:
 
 
 def test_configuration_does_not_import_effects_or_workflows() -> None:
-    effects = {"click", "os", "requests", "socket", "subprocess", "sys"}
     violations = [
         f"{module_name(path)} -> {name}"
         for path in (SRC / "development_environments").glob("*.py")
         if path.stem in CONFIGURATION
         for name in imports(path)
-        if name.split(".")[0] in effects
+        if name.split(".")[0] in EFFECTS
         or (
             name.startswith("zep_dev.")
             and not any(
@@ -112,6 +113,28 @@ def test_integrations_do_not_import_lifecycle_or_cli() -> None:
         for name in imports(path)
         if name == f"{ENVIRONMENTS}.lifecycle"
         or name.startswith(f"{ENVIRONMENTS}.lifecycle.")
+        or cli_module(name)
+    ]
+    assert violations == []
+
+
+def test_sandbox_spec_does_no_io_and_imports_nothing_of_ours() -> None:
+    violations = [
+        name
+        for name in imports(SRC / "agent_sandboxes/spec.py")
+        if name.split(".")[0] in EFFECTS or name.startswith("zep_dev.")
+    ]
+    assert violations == []
+
+
+def test_sandbox_integrations_do_not_import_lifecycle_or_cli() -> None:
+    violations = [
+        f"{module_name(path)} -> {name}"
+        for path in (SRC / "agent_sandboxes").glob("*.py")
+        if path.stem not in {"__init__", "spec", "lifecycle", "cli"}
+        for name in imports(path)
+        if name == f"{SANDBOXES}.lifecycle"
+        or name.startswith(f"{SANDBOXES}.lifecycle.")
         or cli_module(name)
     ]
     assert violations == []

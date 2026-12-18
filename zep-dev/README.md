@@ -21,6 +21,22 @@ zep-dev environment destroy zep-dev-smoke
 
 `environment describe` reports the PostgreSQL endpoint under `addresses.zep-dev-smoke.postgres.postgresql`. Kind picks a free host port on `127.0.0.1`.
 
+## Tools
+
+`zep-dev tools install` downloads the pinned Helm, ct, Kind, kubectl, Terraform and other tools and installs them in `${XDG_CACHE_HOME:-~/.cache}/zep-dev/tools/bin`.
+
+To use the tools from your shell, add this line to `~/.bashrc`:
+
+```sh
+export PATH="${XDG_CACHE_HOME:-$HOME/.cache}/zep-dev/tools/bin:$PATH"
+```
+
+To use zep-dev outside a project virtualenv, install it with [uv](https://docs.astral.sh/uv/concepts/tools/):
+
+```sh
+uv tool install 'zep-dev @ git+https://github.com/zepben/ci-utils.git@main#subdirectory=zep-dev'
+```
+
 ## Development
 
 | Area | Contracts and structure | Terms |

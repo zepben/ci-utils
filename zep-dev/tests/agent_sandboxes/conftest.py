@@ -21,7 +21,11 @@ from zep_dev.agent_sandboxes import (
     repositories,
     sandbox_image,
 )
-from zep_dev.agent_sandboxes.spec import SandboxImage, SandboxPaths, sandbox_paths
+from zep_dev.agent_sandboxes.spec import (
+    SandboxHostPaths,
+    SandboxImage,
+    sandbox_host_paths,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -53,13 +57,18 @@ def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
 def fake_openshell(monkeypatch: pytest.MonkeyPatch) -> FakeOpenShell:
     fake = FakeOpenShell()
     replace(monkeypatch, openshell_gateway.ensure_running)(fake.ensure_running)
+    replace(monkeypatch, openshell_gateway.ensure_profiles)(
+        lambda gateway, kinds: fake.record(
+            "profiles", ",".join(kind.name for kind in kinds)
+        )
+    )
     replace(monkeypatch, openshell.list_sandboxes)(fake.list_sandboxes)
     replace(monkeypatch, openshell.find_sandbox)(fake.find_sandbox)
     replace(monkeypatch, openshell.provider_names)(fake.provider_names)
     replace(monkeypatch, openshell.create_provider)(fake.create_provider)
     replace(monkeypatch, openshell.create_sandbox)(fake.create_sandbox)
     replace(monkeypatch, openshell.wait_until_ready)(fake.wait_until_ready)
-    replace(monkeypatch, openshell.wait_for_vm)(fake.wait_for_vm)
+    replace(monkeypatch, openshell.wait_for_vm_startup)(fake.wait_for_vm_startup)
     replace(monkeypatch, openshell.report)(fake.report)
     replace(monkeypatch, openshell.ssh_config)(fake.ssh_config)
     replace(monkeypatch, openshell.delete_sandbox)(fake.delete_sandbox)
@@ -70,10 +79,10 @@ def fake_openshell(monkeypatch: pytest.MonkeyPatch) -> FakeOpenShell:
 
 
 @pytest.fixture
-def operational_paths(isolated_home: Path) -> SandboxPaths:
+def operational_paths(isolated_home: Path) -> SandboxHostPaths:
     """Sandbox hcs-auth's operational directory, holding OpenShell's SSH config for it."""
-    paths = sandbox_paths(os.environ, SANDBOX)
-    paths.directory.mkdir(parents=True)
+    paths = sandbox_host_paths(os.environ, SANDBOX)
+    repositories.initialise(paths)
     paths.ssh_config.write_text(f"Host {ALIAS}\n    User sandbox\n")
     return paths
 
@@ -84,7 +93,9 @@ def sandbox_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "sandbox"
     home.mkdir()
 
-    def run_locally(paths: SandboxPaths, alias: str, script: str, *args: str) -> str:
+    def run_locally(
+        paths: SandboxHostPaths, alias: str, script: str, *args: str
+    ) -> str:
         return subprocess.run(
             ["sh", "-c", script, "sh", *args],
             cwd=home,

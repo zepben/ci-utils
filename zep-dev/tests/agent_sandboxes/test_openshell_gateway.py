@@ -1,4 +1,5 @@
 import os
+import socket
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ from tests.support.replace import replace
 from zep_dev.agent_sandboxes import openshell, openshell_gateway
 from zep_dev.agent_sandboxes.openshell import Gateway, GatewayStatus
 from zep_dev.agent_sandboxes.openshell_gateway import gateway_environment, gateway_paths
-from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS, PROVIDER_KINDS
+from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure import tool_installation
 
@@ -87,8 +88,8 @@ class GatewayHost:
             raise subprocess.CalledProcessError(1, ["openshell"], stderr=self.refusal)
         return GatewayStatus(version=self.version)
 
-    def profile_exists(self, gateway: Gateway, profile: str) -> bool:
-        return profile in self.profiles
+    def profile_ids(self, gateway: Gateway) -> set[str]:
+        return self.profiles
 
     def import_profile(self, gateway: Gateway, path: Path) -> None:
         self.imported.append(path.read_text())
@@ -106,7 +107,7 @@ def host(
     monkeypatch.setattr(openshell_gateway, "time", FakeClock())
     replace(monkeypatch, openshell_gateway.answers)(host.answers)
     replace(monkeypatch, openshell.status)(host.status)
-    replace(monkeypatch, openshell.profile_exists)(host.profile_exists)
+    replace(monkeypatch, openshell.profile_ids)(host.profile_ids)
     replace(monkeypatch, openshell.import_profile)(host.import_profile)
     return host
 
@@ -147,6 +148,8 @@ def test_stopped_gateway_is_configured_registered_and_started_detached_quietly(
     assert spawned["stdin"] == subprocess.DEVNULL
     assert paths.config.read_text().startswith("# zep-dev's OpenShell gateway")
     assert (paths.registration_dir / "mtls/tls.key").read_text() == "client/tls.key"
+    assert (paths.registration_dir / "mtls").stat().st_mode & 0o777 == 0o700
+    assert (paths.registration_dir / "mtls/tls.key").stat().st_mode & 0o777 == 0o600
     assert paths.pid_file.read_text() == "4242\n"
 
 
@@ -154,7 +157,6 @@ def test_running_gateway_is_used_without_starting_or_registering(
     host: GatewayHost,
 ) -> None:
     host.answering = True
-    host.profiles |= {kind.profile()[0] for kind in PROVIDER_KINDS}
 
     openshell_gateway.ensure_running()
 
@@ -222,9 +224,9 @@ def test_provider_profiles_are_imported_only_when_absent(host: GatewayHost) -> N
     host.answering = True
     host.profiles.add(GITHUB.profile()[0])
 
-    openshell_gateway.ensure_running()
-    host.profiles.add(NEXUS.profile()[0])
-    openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running()
+    assert host.imported == []
+    openshell_gateway.ensure_profiles(gateway, [GITHUB, NEXUS])
 
     assert host.imported == [NEXUS.profile()[1]]
 
@@ -241,3 +243,14 @@ def test_gateway_that_exits_on_start_is_reported_with_its_log(
 
     with pytest.raises(ZepDevError, match=f"see {paths.log}"):
         openshell_gateway.ensure_running()
+
+
+def test_a_gateway_probe_timeout_is_not_permission_to_start_another_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", timeout)
+    with pytest.raises(ZepDevError, match="Cannot check the OpenShell gateway"):
+        openshell_gateway.answers()

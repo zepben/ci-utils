@@ -41,7 +41,7 @@ case "$1 $2" in
     *containers.conf.d*) cat > "$STUB_VM_CONF" ;;
     *systemd-analyze*) [ -z "$STUB_SSH_FAILS" ] || exit 255; echo "$BOOT_TIME"; echo "multi-user.target reached" ;;
   esac ;;
-  "ps -aq") [ -z "$STUB_KIND_NODES" ] || printf '%s\\n' $STUB_KIND_NODES ;;
+  "ps -aq") [ -z "$STUB_PS_FAILS" ] || exit 125; [ -z "$STUB_KIND_NODES" ] || printf '%s\\n' $STUB_KIND_NODES ;;
 esac
 """
 # Appends the certificate it imports, so a test can see which CA the store holds.
@@ -96,6 +96,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
         ca: str = "CA-1",
         keytool_fails: bool = False,
         ssh_fails: bool = False,
+        ps_fails: bool = False,
         placeholders: dict[str, str] = PLACEHOLDERS,
     ) -> VmKeeperRun:
         calls.unlink(missing_ok=True)
@@ -122,6 +123,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
                 "STUB_VM_CONF": str(vm_conf),
                 "STUB_MACHINE_EXISTS": "1" if machine_exists else "",
                 "STUB_INIT_STATUS": str(init_status),
+                "STUB_PS_FAILS": "1" if ps_fails else "",
                 "STUB_KIND_NODES": " ".join(kind_nodes),
                 "STUB_KEYTOOL_FAILS": "1" if keytool_fails else "",
                 "STUB_SSH_FAILS": "1" if ssh_fails else "",
@@ -339,3 +341,10 @@ def test_vm_keeper_without_provider_placeholders_does_not_start_the_vm(
 
     assert run.status == "failed: writing the credential files"
     assert not any(call.startswith("machine start") for call in run.podman_calls)
+
+
+def test_vm_keeper_refuses_readiness_when_kind_discovery_fails(
+    run_vm_keeper: RunVmKeeper,
+) -> None:
+    run = run_vm_keeper(machine_exists=True, ps_fails=True)
+    assert run.status == "failed: listing Kind nodes"

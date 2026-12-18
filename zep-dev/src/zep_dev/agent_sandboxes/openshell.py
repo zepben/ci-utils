@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter
 
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
@@ -24,8 +24,8 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxPath,
     SandboxSpec,
     VmStarting,
-    VmStatus,
-    vm_status,
+    VmStartupStatus,
+    vm_startup_status,
 )
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import execute, stream
@@ -219,15 +219,15 @@ def create_provider(
     )
 
 
-def profile_exists(gateway: Gateway, profile: str) -> bool:
-    result = execute(
-        *gateway.command("provider", "profile", "describe", profile),
-        capture_stdout=True,
-        capture_stderr=True,
-        skip_resolve=True,
-        check=False,
+class _Profile(_Response):
+    id: str
+
+
+def profile_ids(gateway: Gateway) -> set[str]:
+    profiles = TypeAdapter(list[_Profile]).validate_json(
+        _json(gateway, "provider", "profile", "list")
     )
-    return result.returncode == 0
+    return {profile.id for profile in profiles}
 
 
 def import_profile(gateway: Gateway, path: Path) -> None:
@@ -297,7 +297,8 @@ def _exec(
 # Meanwhile it shows the VM keeper's lines from its log on stderr, but not podman machine's,
 # which are written for someone running it by hand. The status is read before new lines are
 # shown, so the keeper's last line before the status is never missed.
-_WAIT_FOR_VM = """
+_WAIT_FOR_VM_STARTUP = """
+deadline=$(($(date +%s) + $3))
 shown=0
 while :; do
   finished=$(grep -x -e ready -e 'failed: .*' "$1" 2>/dev/null)
@@ -307,60 +308,67 @@ while :; do
     shown=$lines
   fi
   [ -z "$finished" ] || break
+  if [ "$(date +%s)" -ge "$deadline" ]; then finished=starting; break; fi
   sleep 2
 done
 printf '%s\\n' "$finished"
 """
 
 
-def wait_for_vm(gateway: Gateway, name: SandboxName) -> VmStatus:
+def wait_for_vm_startup(gateway: Gateway, name: SandboxName) -> VmStartupStatus:
     """The VM keeper's status once it is ready or failed, VmStarting if neither in time; meanwhile its steps go to stderr."""
     result = execute(
         *_exec(
             gateway,
             name,
-            _WAIT_FOR_VM,
+            _WAIT_FOR_VM_STARTUP,
             str(VM_STATUS_FILE),
             str(VM_LOG),
-            timeout=VM_TIMEOUT_SECONDS,
+            str(VM_TIMEOUT_SECONDS),
+            # The script reports a slow VM. Only a stuck transport should hit this limit.
+            timeout=VM_TIMEOUT_SECONDS + 30,
         ),
         capture_stdout=True,
         skip_resolve=True,
         check=False,
     )
     if result.returncode != 0:
-        return VmStarting()
-    return vm_status(result.stdout)
+        raise ZepDevError(
+            f"Sandbox {name}: OpenShell failed while waiting for the VM (exit {result.returncode})"
+        )
+    return vm_startup_status(result.stdout)
 
 
 # One tagged line per fact, so describe needs a single exec.
 _REPORT = """
 env | grep '^ZEP_DEV_' | sed 's/^/env /'
 printf 'vm %s\\n' "$(cat "$1" 2>/dev/null || echo starting)"
-podman ps -a --filter label=io.x-k8s.kind.cluster --format 'node {{.Names}} {{.Status}}' 2>/dev/null || true
+podman ps -a --filter label=io.x-k8s.kind.cluster --format 'node {{.Names}} {{.Status}}' 2>/dev/null || echo unavailable
 """
 
 
 @dataclass(frozen=True)
 class SandboxReport:
     environment: dict[str, str]
-    vm: VmStatus
-    kind_nodes: list[str]
+    vm: VmStartupStatus
+    kind_nodes: list[str] | None
 
 
 def report(gateway: Gateway, name: SandboxName) -> SandboxReport:
     output = _quiet(*_exec(gateway, name, _REPORT, str(VM_STATUS_FILE), timeout=60))
     environment: dict[str, str] = {}
-    vm: VmStatus = VmStarting()
-    nodes: list[str] = []
+    vm: VmStartupStatus = VmStarting()
+    nodes: list[str] | None = []
     for line in output.splitlines():
         tag, _, value = line.partition(" ")
         if tag == "env":
             key, _, setting = value.partition("=")
             environment[key] = setting
         elif tag == "vm":
-            vm = vm_status(value)
-        elif tag == "node":
+            vm = vm_startup_status(value)
+        elif tag == "unavailable":
+            nodes = None
+        elif tag == "node" and nodes is not None:
             nodes.append(value)
     return SandboxReport(environment, vm, nodes)
 

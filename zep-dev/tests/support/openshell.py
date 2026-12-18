@@ -12,7 +12,7 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxName,
     SandboxSpec,
     VmReady,
-    VmStatus,
+    VmStartupStatus,
     sandbox_name,
 )
 
@@ -22,8 +22,8 @@ SANDBOX = sandbox_name("hcs-auth")
 ALIAS = f"openshell-{SANDBOX}.default"
 
 
-def copy_of(sandbox_home: Path, repository: Path) -> Path:
-    """A linked repository's copy, in a Sandbox that is a local directory."""
+def sandbox_repository_for(sandbox_home: Path, repository: Path) -> Path:
+    """The corresponding Sandbox repository in the local test Sandbox."""
     return sandbox_home / "git" / repository.name
 
 
@@ -54,7 +54,7 @@ class FakeOpenShell:
     created: dict[str, CreatedSandbox] = field(default_factory=dict)
     providers: set[str] = field(default_factory=set)
     credentials: dict[str, dict[str, str]] = field(default_factory=dict)
-    vm_status: VmStatus = VmReady()
+    vm_startup_status: VmStartupStatus = VmReady()
     report_output: SandboxReport = SandboxReport({}, VmReady(), [])
     events: list[tuple[str, str]] = field(default_factory=list)
     fail_at: str | None = None
@@ -111,9 +111,11 @@ class FakeOpenShell:
     def wait_until_ready(self, gateway: Gateway, name: SandboxName) -> None:
         self.record("wait-ready", name)
 
-    def wait_for_vm(self, gateway: Gateway, name: SandboxName) -> VmStatus:
+    def wait_for_vm_startup(
+        self, gateway: Gateway, name: SandboxName
+    ) -> VmStartupStatus:
         self.record("wait-vm", name)
-        return self.vm_status
+        return self.vm_startup_status
 
     def report(self, gateway: Gateway, name: SandboxName) -> SandboxReport:
         self.record("report", name)

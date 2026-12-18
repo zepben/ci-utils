@@ -72,12 +72,12 @@ SANDBOX_ENVIRONMENT = {
     "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
     "GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
 }
-# A linked repository's copy in the Sandbox is REPOSITORIES_DIR/<its Sandbox name>.
+# Each Sandbox repository lives at REPOSITORIES_DIR/<name>.
 REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
 
 
 @dataclass(frozen=True)
-class SandboxPaths:
+class SandboxHostPaths:
     """A Sandbox's operational directory on the host, and the files zep-dev keeps there."""
 
     directory: Path
@@ -93,14 +93,16 @@ class SandboxPaths:
         return self.directory / "repositories"
 
 
-def sandbox_paths(environ: Mapping[str, str], name: SandboxName) -> SandboxPaths:
+def sandbox_host_paths(
+    environ: Mapping[str, str], name: SandboxName
+) -> SandboxHostPaths:
     configured = environ.get("XDG_STATE_HOME")
     state_home = (
         Path(configured) if configured else Path(environ["HOME"]) / ".local/state"
     )
     if not state_home.is_absolute():
         raise ValueError("XDG_STATE_HOME must be an absolute path")
-    return SandboxPaths(state_home / "zep-dev/sandboxes" / name)
+    return SandboxHostPaths(state_home / "zep-dev/sandboxes" / name)
 
 
 def sandbox_name(value: str) -> SandboxName:
@@ -210,10 +212,10 @@ class VmFailed:
     reason: str
 
 
-type VmStatus = VmStarting | VmReady | VmFailed
+type VmStartupStatus = VmStarting | VmReady | VmFailed
 
 
-def vm_status(text: str) -> VmStatus:
+def vm_startup_status(text: str) -> VmStartupStatus:
     """Parse the VM keeper's status file: `starting`, `ready` or `failed: <reason>`."""
     line = text.strip()
     if line == "starting":

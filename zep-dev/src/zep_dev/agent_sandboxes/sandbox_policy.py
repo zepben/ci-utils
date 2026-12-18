@@ -13,7 +13,7 @@ def render() -> str:
 
     The VM needs its runtime directory for podman machine's sockets and the VM memory
     directory for guest RAM (K2). Landlock allows writes only under the paths listed here and
-    the workdir, HOME, which holds the linked repositories' copies.
+    the workdir, HOME, which holds the Sandbox repositories.
     """
     policy = yaml.safe_load(resource("policy.yaml").read_text())
     policy["filesystem_policy"]["read_write"] += [str(RUNTIME_DIR), str(VM_MEMORY_DIR)]

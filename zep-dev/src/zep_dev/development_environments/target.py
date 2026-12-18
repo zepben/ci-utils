@@ -36,6 +36,10 @@ def state_home(environ: Mapping[str, str] | None = None) -> Path:
     return base
 
 
+def environments_directory(state_root: Path) -> Path:
+    return state_root / "zep-dev" / "environments"
+
+
 def cache_home() -> Path:
     configured = os.environ.get("XDG_CACHE_HOME")
     base = Path(configured) if configured else Path.home() / ".cache"
@@ -75,7 +79,7 @@ class ExecutionTarget:
 
     @property
     def directory(self) -> Path:
-        return self.state_root / "zep-dev" / "environments" / self.name
+        return environments_directory(self.state_root) / self.name
 
     @property
     def kubeconfig(self) -> Path:

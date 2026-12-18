@@ -140,6 +140,7 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
         progress(
             f"  creating the {provider.kind.title} OpenShell provider {provider.name}"
         )
+        progress(f"    from {provider.source}")
         openshell.create_provider(gateway, provider.name, provider.credentials)
     with tempfile.TemporaryDirectory(prefix="zep-dev-policy-") as directory:
         policy = Path(directory) / "policy.yaml"

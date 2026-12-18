@@ -1,5 +1,6 @@
 """Command-line entry points for Sandboxes."""
 
+import os
 from pathlib import Path
 
 import click
@@ -12,7 +13,9 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxName,
     VmMemory,
     sandbox_name,
+    sandboxes_directory,
 )
+from zep_dev.infrastructure.completion import matching_directories
 
 
 def _name(ctx: click.Context, param: click.Parameter, value: str) -> SandboxName:
@@ -29,7 +32,19 @@ def _vm_memory(ctx: click.Context, param: click.Parameter, value: str) -> VmMemo
         raise click.BadParameter(str(error)) from error
 
 
-name_argument = click.argument("name", callback=_name)
+def _complete_sandbox_name(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[str]:
+    try:
+        directory = sandboxes_directory(os.environ)
+    except (KeyError, ValueError):
+        return []
+    return matching_directories(directory, incomplete, sandbox_name)
+
+
+existing_sandbox_argument = click.argument(
+    "name", callback=_name, shell_complete=_complete_sandbox_name
+)
 repositories_argument = click.argument(
     "repository_paths", nargs=-1, type=click.Path(path_type=Path)
 )
@@ -45,7 +60,7 @@ def sandbox() -> None:
 
 
 @sandbox.command("create", help="Create a Sandbox")
-@name_argument
+@click.argument("name", callback=_name)
 @click.option(
     "--link",
     "link_paths",
@@ -98,7 +113,7 @@ def create_command(
     " not working-tree changes."
     " Default: the repository containing the current directory",
 )
-@name_argument
+@existing_sandbox_argument
 @repositories_argument
 def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
     lifecycle.link(name, repository_paths or (Path("."),), _progress)
@@ -111,7 +126,7 @@ def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
     " a checked-out branch and no stashes. Default: the repository containing the current"
     " directory",
 )
-@name_argument
+@existing_sandbox_argument
 @repositories_argument
 @click.option(
     "--discard",
@@ -132,7 +147,7 @@ def list_command() -> None:
 
 
 @sandbox.command("describe", help="Show a Sandbox's spec, VM and Kind nodes")
-@name_argument
+@existing_sandbox_argument
 def describe_command(name: SandboxName) -> None:
     click.echo(lifecycle.describe(name))
 
@@ -142,13 +157,13 @@ def describe_command(name: SandboxName) -> None:
     help="If the current Host repository is linked, open a login shell in its"
     " Sandbox repository. Otherwise start in HOME.",
 )
-@name_argument
+@existing_sandbox_argument
 def shell_command(name: SandboxName) -> None:
     lifecycle.shell(name)
 
 
 @sandbox.command("ssh-config", help="Print an SSH Host block for a Sandbox")
-@name_argument
+@existing_sandbox_argument
 def ssh_config_command(name: SandboxName) -> None:
     click.echo(lifecycle.ssh_config(name), nl=False)
 
@@ -157,7 +172,7 @@ def ssh_config_command(name: SandboxName) -> None:
     "denials",
     help="Show what a Sandbox's policy denied, from the gateway's last 2,000 log lines",
 )
-@name_argument
+@existing_sandbox_argument
 @click.option("--follow", is_flag=True, help="Keep showing denials as they happen")
 def denials_command(name: SandboxName, follow: bool) -> None:
     for line in lifecycle.denials(name, follow=follow):
@@ -170,7 +185,7 @@ def denials_command(name: SandboxName, follow: bool) -> None:
     " Sandbox and its VM. Each Sandbox repository needs a clean working tree,"
     " a checked-out branch and no stashes.",
 )
-@name_argument
+@existing_sandbox_argument
 @click.option(
     "--discard",
     is_flag=True,

@@ -91,11 +91,28 @@ def test_create_reports_each_step(
     assert messages == [
         "Creating Sandbox hcs",
         f"  creating the Nexus OpenShell provider {NEXUS_PROVIDER}",
+        "    from ~/.config/zep-dev/credentials/nexus-credentials",
         "  creating the OpenShell sandbox",
         "  waiting for the Sandbox to be ready",
         "  waiting for the VM",
         "Sandbox hcs ready",
     ]
+
+
+def test_create_reports_credential_variable_names_without_their_values(
+    fake_openshell: FakeOpenShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secret")
+    monkeypatch.setenv("NEXUS_USERNAME", "private-user")
+    monkeypatch.setenv("NEXUS_PASSWORD", "private-password")
+    messages: list[str] = []
+
+    create(progress=messages.append)
+
+    assert "    from GITHUB_TOKEN" in messages
+    assert "    from NEXUS_USERNAME and NEXUS_PASSWORD" in messages
+    for secret in ("ghp_secret", "private-user", "private-password"):
+        assert secret not in "\n".join(messages)
 
 
 def test_create_pins_the_sandbox_to_the_image_its_ref_names_now(

@@ -93,16 +93,20 @@ class SandboxHostPaths:
         return self.directory / "repositories"
 
 
-def sandbox_host_paths(
-    environ: Mapping[str, str], name: SandboxName
-) -> SandboxHostPaths:
+def sandboxes_directory(environ: Mapping[str, str]) -> Path:
     configured = environ.get("XDG_STATE_HOME")
     state_home = (
         Path(configured) if configured else Path(environ["HOME"]) / ".local/state"
     )
     if not state_home.is_absolute():
         raise ValueError("XDG_STATE_HOME must be an absolute path")
-    return SandboxHostPaths(state_home / "zep-dev/sandboxes" / name)
+    return state_home / "zep-dev/sandboxes"
+
+
+def sandbox_host_paths(
+    environ: Mapping[str, str], name: SandboxName
+) -> SandboxHostPaths:
+    return SandboxHostPaths(sandboxes_directory(environ) / name)
 
 
 def sandbox_name(value: str) -> SandboxName:

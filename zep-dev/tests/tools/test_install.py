@@ -6,14 +6,14 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
-import click
 import pytest
 import requests
 from requests.exceptions import RequestException
 from tenacity import wait_none
 
-from zep_dev.commands.tools import commands as install_module
-from zep_dev.commands.tools.commands import download, install_binary_tool
+from zep_dev.errors import ZepDevError
+from zep_dev.infrastructure import tool_installation as install_module
+from zep_dev.infrastructure.tool_installation import download, install_binary_tool
 from zep_dev.infrastructure.tools import ArchiveFormat, RequiredTool
 
 
@@ -95,6 +95,7 @@ def test_download_cleans_up_after_exhausted_retries(
         *,
         expected_sha256: str,
         label: str | None = None,
+        progress: object = None,
     ) -> None:
         dest.write_bytes(b"partial")
         raise RequestException("fail")
@@ -124,7 +125,7 @@ def test_download_verifies_checksum_and_discards_untrusted_bytes(
         )
         assert destination.read_bytes() == payload
     else:
-        with pytest.raises(click.ClickException, match="SHA256 mismatch"):
+        with pytest.raises(ZepDevError, match="SHA256 mismatch"):
             install_module.download_url(
                 "https://example.org/tool", destination, expected_sha256=checksum
             )
@@ -156,15 +157,14 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
         else {change: "2" if change == "version" else "1" * 64}
     )
     install = Mock()
-    monkeypatch.setattr(install_module, "TOOLS", [selected])
-    monkeypatch.setattr(install_module, "get_bin_dir", lambda: tmp_path / "bin")
-    monkeypatch.setattr(install_module, "get_hash_dir", lambda: hashes)
     monkeypatch.setattr(install_module, "install_binary_tool", install)
 
-    install_module.install_binary_tools()
+    install_module.install_tools([selected], tmp_path / "bin", hashes)
 
     if change is None:
         install.assert_not_called()
     else:
-        install.assert_called_once_with(selected, tmp_path / "bin")
+        install.assert_called_once_with(
+            selected, tmp_path / "bin", install_module.no_progress
+        )
     assert selected.exists(hashes)

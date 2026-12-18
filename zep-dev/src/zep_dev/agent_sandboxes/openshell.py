@@ -6,6 +6,7 @@ stdout carries only data.
 
 import os
 import re
+import subprocess
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -174,7 +175,7 @@ def create_arguments(
 
 
 def _json(gateway: Gateway, *args: str) -> str:
-    return _quiet(*gateway.command(*args, "-o", "json"))
+    return run_quiet(*gateway.command(*args, "-o", "json"))
 
 
 def status(gateway: Gateway) -> GatewayStatus:
@@ -201,7 +202,7 @@ def create_provider(
 
     The credentials reach the CLI only in its environment, never in its arguments.
     """
-    execute(
+    run_quiet(
         *gateway.command(
             "provider",
             "create",
@@ -213,9 +214,6 @@ def create_provider(
         ),
         env=os.environ
         | {key: value.get_secret_value() for key, value in credentials.items()},
-        capture_stdout=True,
-        capture_stderr=True,
-        skip_resolve=True,
     )
 
 
@@ -231,19 +229,22 @@ def profile_ids(gateway: Gateway) -> set[str]:
 
 
 def import_profile(gateway: Gateway, path: Path) -> None:
-    execute(
+    run_quiet(
         *gateway.command("provider", "profile", "import", "-f", str(path), "--global"),
-        capture_stdout=True,
-        capture_stderr=True,
-        skip_resolve=True,
     )
 
 
-def _quiet(*args: str) -> str:
-    """Run an OpenShell command, returning its stdout and keeping its messages off ours."""
-    return execute(
-        *args, capture_stdout=True, capture_stderr=True, skip_resolve=True
-    ).stdout
+def run_quiet(*args: str, env: Mapping[str, str] | None = None) -> str:
+    """Report OpenShell's diagnostic, not the inline scripts and settings in its arguments."""
+    try:
+        return execute(
+            *args, env=env, capture_stdout=True, capture_stderr=True, skip_resolve=True
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or "").strip()
+        raise ZepDevError(
+            detail or f"OpenShell failed (exit {error.returncode})"
+        ) from error
 
 
 def create_sandbox(
@@ -254,7 +255,7 @@ def create_sandbox(
     providers: Sequence[str],
     cpus: int,
 ) -> None:
-    _quiet(
+    run_quiet(
         *create_arguments(gateway, spec, policy=policy, providers=providers, cpus=cpus)
     )
 
@@ -355,7 +356,7 @@ class SandboxReport:
 
 
 def report(gateway: Gateway, name: SandboxName) -> SandboxReport:
-    output = _quiet(*_exec(gateway, name, _REPORT, str(VM_STATUS_FILE), timeout=60))
+    output = run_quiet(*_exec(gateway, name, _REPORT, str(VM_STATUS_FILE), timeout=60))
     environment: dict[str, str] = {}
     vm: VmStartupStatus = VmStarting()
     nodes: list[str] | None = []
@@ -396,11 +397,11 @@ def shell_arguments(
 
 
 def ssh_config(gateway: Gateway, name: SandboxName) -> str:
-    return _quiet(*gateway.command("sandbox", "ssh-config", name))
+    return run_quiet(*gateway.command("sandbox", "ssh-config", name))
 
 
 def delete_sandbox(gateway: Gateway, name: SandboxName) -> None:
-    _quiet(*gateway.command("sandbox", "delete", name))
+    run_quiet(*gateway.command("sandbox", "delete", name))
 
 
 # The gateway keeps this many log lines per Sandbox, in memory only (accessing-logs.mdx).

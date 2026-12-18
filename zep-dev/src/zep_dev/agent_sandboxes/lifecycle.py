@@ -185,7 +185,10 @@ def _require(gateway: Gateway, name: SandboxName) -> OpenShellSandbox:
 def _require_ready(gateway: Gateway, name: SandboxName) -> None:
     phase = _require(gateway, name).phase
     if phase != "Ready":
-        raise ZepDevError(f"Sandbox {name} is {phase}, not Ready")
+        message = f"Sandbox {name} is {phase}, not Ready"
+        if phase == "Stopped":
+            message += f"; start it with: {shlex.join(gateway.command('sandbox', 'start', name))}"
+        raise ZepDevError(message)
 
 
 def _paths(name: SandboxName) -> SandboxHostPaths:
@@ -380,7 +383,7 @@ def shell(name: SandboxName) -> NoReturn:
     """If the current Host repository is linked, open a shell in its Sandbox repository.
     Otherwise start in HOME. Decide from Host state, never read back from the Sandbox."""
     gateway = openshell_gateway.ensure_running()
-    _require(gateway, name)
+    _require_ready(gateway, name)
     _shell(gateway, name)
 
 

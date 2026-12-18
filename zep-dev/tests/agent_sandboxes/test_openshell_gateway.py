@@ -85,7 +85,7 @@ class GatewayHost:
 
     def status(self, gateway: Gateway) -> GatewayStatus:
         if self.refusal:
-            raise subprocess.CalledProcessError(1, ["openshell"], stderr=self.refusal)
+            raise ZepDevError(self.refusal.strip())
         return GatewayStatus(version=self.version)
 
     def profile_ids(self, gateway: Gateway) -> set[str]:
@@ -99,7 +99,7 @@ class GatewayHost:
 def host(
     monkeypatch: pytest.MonkeyPatch, fake_execute: FakeExecuteFactory
 ) -> GatewayHost:
-    host = GatewayHost(commands=fake_execute(openshell_gateway))
+    host = GatewayHost(commands=fake_execute(openshell))
     replace(monkeypatch, tool_installation.install_tools)(
         lambda tools, bin_dir, record_dir, progress=tool_installation.no_progress: None
     )

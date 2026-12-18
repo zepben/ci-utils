@@ -36,7 +36,7 @@ echo "$*" >> "$STUB_LOG"
 case "$1 $2" in
   "machine inspect") [ -n "$STUB_MACHINE_EXISTS" ] ;;
   "machine init") [ -z "${SSL_CERT_FILE+set}" ] || echo "init saw SSL_CERT_FILE" >> "$STUB_LOG"; exit "$STUB_INIT_STATUS" ;;
-  "machine start") if [ -f "$ZEP_DEV_TRUST_DIR/ca-bundle.pem" ]; then echo "trust present" >> "$STUB_LOG"; fi ;;
+  "machine start") if [ -f "$ZEP_DEV_TRUST_DIR/ca-bundle.pem" ]; then echo "trust present" >> "$STUB_LOG"; fi; exit "$STUB_START_STATUS" ;;
   "machine ssh") case "$*" in
     *containers.conf.d*) cat > "$STUB_VM_CONF" ;;
     *systemd-analyze*) [ -z "$STUB_SSH_FAILS" ] || exit 255; echo "$BOOT_TIME"; echo "multi-user.target reached" ;;
@@ -93,6 +93,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
         machine_exists: bool,
         kind_nodes: tuple[str, ...] = (),
         init_status: int = 0,
+        start_status: int = 0,
         ca: str = "CA-1",
         keytool_fails: bool = False,
         ssh_fails: bool = False,
@@ -123,6 +124,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
                 "STUB_VM_CONF": str(vm_conf),
                 "STUB_MACHINE_EXISTS": "1" if machine_exists else "",
                 "STUB_INIT_STATUS": str(init_status),
+                "STUB_START_STATUS": str(start_status),
                 "STUB_PS_FAILS": "1" if ps_fails else "",
                 "STUB_KIND_NODES": " ".join(kind_nodes),
                 "STUB_KEYTOOL_FAILS": "1" if keytool_fails else "",
@@ -217,6 +219,16 @@ def test_vm_keeper_syncs_the_guest_when_the_sandbox_stops(
     run = run_vm_keeper(machine_exists=True)
     assert run.podman_calls[-1] == "machine ssh vm sync"
     assert "guest synced" in run.log
+
+
+def test_vm_keeper_logs_the_failed_start_exit_code_before_retrying_once(
+    run_vm_keeper: RunVmKeeper,
+) -> None:
+    run = run_vm_keeper(machine_exists=True, start_status=125)
+
+    assert "podman machine start failed (exit 125)" in run.log
+    assert run.podman_calls.count("machine start vm") == 2
+    assert run.status == "failed: podman machine start"
 
 
 def test_vm_keeper_reports_failure_and_stays_up(run_vm_keeper: RunVmKeeper) -> None:

@@ -565,6 +565,18 @@ def test_unlink_discard_requires_links_and_removes_only_the_selection(
     ]
 
 
+def test_shell_explains_how_to_start_a_stopped_sandbox(
+    fake_openshell: FakeOpenShell,
+) -> None:
+    fake_openshell.sandboxes[SANDBOX] = OpenShellSandbox(name=SANDBOX, phase="Stopped")
+
+    with pytest.raises(
+        ZepDevError,
+        match=f"is Stopped, not Ready; .* -g zep-dev sandbox start {SANDBOX}$",
+    ):
+        lifecycle.shell(SANDBOX)
+
+
 def test_link_refuses_a_sandbox_that_is_not_ready(
     fake_openshell: FakeOpenShell, host_repository: Path
 ) -> None:

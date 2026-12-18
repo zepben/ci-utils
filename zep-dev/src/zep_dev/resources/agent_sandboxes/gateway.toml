@@ -1,4 +1,4 @@
-# zep-dev's OpenShell gateway: the Podman driver, with the driver config and bind mounts Sandboxes need.
+# zep-dev's OpenShell gateway: the Podman driver, with the driver config Sandboxes need.
 [openshell]
 version = 2
 
@@ -8,7 +8,7 @@ compute_driver = "podman"
 [openshell.drivers.podman]
 health_check_interval_secs = 10
 allow_driver_config = true
-enable_bind_mounts = true
+enable_bind_mounts = false
 # Every Developer's uid is uid 1000 in a Sandbox, the Sandbox image's user; files keep the
 # Developer's uid on the host.
 userns = "keep-id:uid=1000,gid=1000"

@@ -1,14 +1,27 @@
+import os
+import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from tests.support.git import init_repository
-from tests.support.openshell import IMAGE, FakeOpenShell
+from tests.support.git import commit_all, git, init_repository
+from tests.support.openshell import (
+    ALIAS,
+    IMAGE,
+    SANDBOX,
+    FakeOpenShell,
+    sandbox_environment,
+)
 from tests.support.replace import replace
-from zep_dev.agent_sandboxes import openshell, openshell_gateway, sandbox_image
-from zep_dev.agent_sandboxes.spec import SandboxImage
+from zep_dev.agent_sandboxes import (
+    openshell,
+    openshell_gateway,
+    repositories,
+    sandbox_image,
+)
+from zep_dev.agent_sandboxes.spec import SandboxImage, SandboxPaths, sandbox_paths
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +38,15 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="zd-") as state:
         monkeypatch.setenv("XDG_STATE_HOME", state)
         yield home
+
+
+@pytest.fixture(autouse=True)
+def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Code under test runs git too, and must not read the Developer's config."""
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture
@@ -48,5 +70,66 @@ def fake_openshell(monkeypatch: pytest.MonkeyPatch) -> FakeOpenShell:
 
 
 @pytest.fixture
-def checkout(isolated_home: Path) -> Path:
-    return init_repository(isolated_home / "git" / "hcs")
+def operational_paths(isolated_home: Path) -> SandboxPaths:
+    """Sandbox hcs-auth's operational directory, holding OpenShell's SSH config for it."""
+    paths = sandbox_paths(os.environ, SANDBOX)
+    paths.directory.mkdir(parents=True)
+    paths.ssh_config.write_text(f"Host {ALIAS}\n    User sandbox\n")
+    return paths
+
+
+@pytest.fixture
+def sandbox_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The Sandbox as a local directory: its repositories are plain paths; its scripts run here."""
+    home = tmp_path / "sandbox"
+    home.mkdir()
+
+    def run_locally(paths: SandboxPaths, alias: str, script: str, *args: str) -> str:
+        return subprocess.run(
+            ["sh", "-c", script, "sh", *args],
+            cwd=home,
+            env=sandbox_environment(home),
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    replace(monkeypatch, repositories.run_in_sandbox)(run_locally)
+    replace(monkeypatch, repositories.sandbox_url)(
+        lambda alias, name: str(home / "git" / name)
+    )
+    return home
+
+
+@pytest.fixture
+def fail_fetches(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Makes zep-dev's later git fetches refuse the local transport the test's Sandbox is reached by."""
+
+    def fail() -> None:
+        replace(monkeypatch, repositories.ssh_environment)(
+            lambda paths: {"PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": "ssh"}
+        )
+
+    return fail
+
+
+@pytest.fixture
+def host_repository(isolated_home: Path) -> Path:
+    """~/git/hosting-capacity-service on will-auth, with an identity, a GitHub origin and a tag."""
+    repository = init_repository(isolated_home / "git" / "hosting-capacity-service")
+    git("config", "user.name", "Will", cwd=repository)
+    git("config", "user.email", "will@example.org", cwd=repository)
+    git(
+        "remote",
+        "add",
+        "origin",
+        "git@github.com:zepben/hosting-capacity-service.git",
+        cwd=repository,
+    )
+    (repository / "README.md").write_text("HCS\n")
+    commit_all(repository, "Initial")
+    git("tag", "-a", "v1.0.0", "-m", "v1.0.0", cwd=repository)
+    git("switch", "-q", "-c", "will-auth", cwd=repository)
+    (repository / "auth.py").write_text("token = None\n")
+    commit_all(repository, "Start token auth")
+    return repository

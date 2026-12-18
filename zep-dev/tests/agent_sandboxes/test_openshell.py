@@ -1,7 +1,7 @@
 import json
 import subprocess
 from datetime import UTC
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from pydantic import SecretStr
@@ -11,14 +11,13 @@ from tests.support.execution import FakeExecuteFactory, option_value
 from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes import openshell
 from zep_dev.agent_sandboxes.openshell import (
-    BindMount,
     Gateway,
-    TmpfsMount,
     create_arguments,
     driver_config,
 )
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
+    SandboxPath,
     SandboxSpec,
     VmFailed,
     VmMemory,
@@ -30,12 +29,7 @@ from zep_dev.agent_sandboxes.spec import (
 from zep_dev.errors import ZepDevError
 
 GATEWAY = Gateway(name="zep-dev", bin_dir=Path("/opt/openshell/bin"))
-SPEC = SandboxSpec(
-    name=sandbox_name("hcs"),
-    checkouts=(Path("/home/u/git/a"), Path("/home/u/git/b")),
-    vm_memory=VmMemory(gib=4),
-    image=IMAGE,
-)
+SPEC = SandboxSpec(name=sandbox_name("hcs"), vm_memory=VmMemory(gib=4), image=IMAGE)
 
 
 def create(providers: tuple[str, ...] = ("zep-dev-github-1234abcd",)) -> list[str]:
@@ -48,28 +42,8 @@ def create(providers: tuple[str, ...] = ("zep-dev-github-1234abcd",)) -> list[st
     )
 
 
-def test_driver_config_mounts_each_checkout_with_git_read_only() -> None:
-    binds = [m for m in driver_config(SPEC).podman.mounts if isinstance(m, BindMount)]
-    assert [(m.target, m.read_only) for m in binds] == [
-        ("/home/u/git/a", False),
-        ("/home/u/git/a/.git", True),
-        ("/home/u/git/b", False),
-        ("/home/u/git/b/.git", True),
-    ]
-    assert all(m.source == m.target for m in binds)
-
-
-def test_checkouts_are_shared_so_sandboxes_on_one_checkout_coexist() -> None:
-    mounts = driver_config(SPEC).model_dump()["podman"]["mounts"]
-    binds = [m for m in mounts if m["type"] == "bind"]
-    assert binds
-    assert all(m["selinux_label"] == "shared" for m in binds)
-
-
 def test_driver_config_backs_vm_memory_with_a_tmpfs_that_survives_restarts() -> None:
-    [tmpfs] = [
-        m for m in driver_config(SPEC).podman.mounts if isinstance(m, TmpfsMount)
-    ]
+    [tmpfs] = driver_config(SPEC).podman.mounts
     assert tmpfs.target == "/var/lib/zep-dev/vm-memory"
     assert tmpfs.size_bytes == 6 * 1024**3
     assert tmpfs.mode == 0o1777
@@ -274,49 +248,23 @@ def test_sandbox_in_error_is_not_waited_for(
         openshell.wait_until_ready(GATEWAY, SPEC.name)
 
 
-@pytest.mark.parametrize(
-    ("cwd", "start"),
-    [("a", "a"), ("a/src", "a/src"), ("ab", "git"), ("tmp", "git")],
-    ids=["checkout", "inside-checkout", "name-prefix-only", "elsewhere"],
-)
-def test_shell_starts_in_the_current_checkout_otherwise_in_the_checkouts_root(
-    tmp_path: Path, cwd: str, start: str
+def test_shell_starts_a_login_shell_in_the_directory_it_is_given(
+    tmp_path: Path,
 ) -> None:
-    root = tmp_path / "sandbox"
-    for directory in ("a/src", "ab", "tmp", "home", "git"):
-        (root / directory).mkdir(parents=True)
-    arguments = openshell.shell_arguments(GATEWAY, SPEC.name, root / cwd)
-    script, zero, directory = arguments[-3:]
+    directory = tmp_path / "with space"
+    directory.mkdir()
+    arguments = openshell.shell_arguments(
+        GATEWAY, SPEC.name, SandboxPath(PurePosixPath(directory))
+    )
+    script, zero, given = arguments[-3:]
     result = subprocess.run(
-        ["sh", "-c", script.replace("exec /bin/bash -l", "pwd"), zero, directory],
-        env={
-            "HOME": str(root / "home"),
-            "ZEP_DEV_CHECKOUTS": f"{root}/a:/x",
-            "ZEP_DEV_CHECKOUTS_ROOT": str(root / "git"),
-        },
+        ["sh", "-c", script.replace("exec /bin/bash -l", "pwd"), zero, given],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "--tty" in arguments
-    assert result.stdout.strip() == str(root / start)
-
-
-def test_shell_in_a_sandbox_without_a_checkouts_root_starts_in_home(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "sandbox-home"
-    home.mkdir()
-    arguments = openshell.shell_arguments(GATEWAY, SPEC.name, tmp_path / "elsewhere")
-    script, zero, directory = arguments[-3:]
-    result = subprocess.run(
-        ["sh", "-c", script.replace("exec /bin/bash -l", "pwd"), zero, directory],
-        env={"HOME": str(home), "ZEP_DEV_CHECKOUTS": "/x"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout.strip() == str(home)
+    assert result.stdout.strip() == str(directory)
 
 
 def test_report_reads_the_sandbox_environment_vm_status_and_kind_nodes(
@@ -325,7 +273,7 @@ def test_report_reads_the_sandbox_environment_vm_status_and_kind_nodes(
     fake_execute(openshell).on(
         *GATEWAY.command("sandbox", "exec"),
         stdout=(
-            "env ZEP_DEV_CHECKOUTS=/home/u/git/a\n"
+            "env ZEP_DEV_IMAGE=localhost/zep-dev-sandbox:1\n"
             "env ZEP_DEV_VM_MEMORY_MIB=4096\n"
             "vm failed: starting Kind nodes\n"
             "node zep-dev-hcs-control-plane Exited (0)\n"
@@ -334,7 +282,7 @@ def test_report_reads_the_sandbox_environment_vm_status_and_kind_nodes(
 
     assert openshell.report(GATEWAY, SPEC.name) == openshell.SandboxReport(
         environment={
-            "ZEP_DEV_CHECKOUTS": "/home/u/git/a",
+            "ZEP_DEV_IMAGE": "localhost/zep-dev-sandbox:1",
             "ZEP_DEV_VM_MEMORY_MIB": "4096",
         },
         vm=VmFailed("starting Kind nodes"),

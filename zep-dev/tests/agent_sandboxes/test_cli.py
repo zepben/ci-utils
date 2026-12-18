@@ -35,7 +35,7 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(
         sandbox,
         [
-            *("create", "hcs", "--checkout", "/a", "--checkout", "/b"),
+            *("create", "hcs", "--link", "/a", "--link", "--enter"),
             *("--vm-memory", "12Gi", "--github-token-file", "-"),
             *("--nexus-credentials-file", "/n"),
         ],
@@ -45,12 +45,51 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [
         {
             "name": "hcs",
-            "paths": (Path("/a"), Path("/b")),
+            "paths": (Path("/a"), Path(".")),
             "vm_memory": VmMemory(gib=12),
             "image": "localhost/zep-dev-sandbox:1",
             "credential_files": {GITHUB: Path("-"), NEXUS: Path("/n")},
+            "enter": True,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "paths"),
+    [
+        (["create", "hcs", "--link"], (Path("."),)),
+        (["create", "hcs", "--link", "--link", "../ewb"], (Path("."), Path("../ewb"))),
+        (["create", "hcs"], ()),
+    ],
+    ids=["bare", "bare-then-path", "none"],
+)
+def test_a_bare_link_means_the_current_repository(
+    monkeypatch: pytest.MonkeyPatch, arguments: list[str], paths: tuple[Path, ...]
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(
+        lifecycle, "create", lambda name, paths, **options: calls.append(paths)
+    )
+
+    result = CliRunner().invoke(sandbox, arguments)
+
+    assert result.exit_code == 0, result.output
+    assert calls == [paths]
+
+
+@pytest.mark.parametrize("command", ["link", "unlink"])
+def test_link_and_unlink_default_to_the_current_repository(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(
+        lifecycle, command, lambda name, paths, progress: calls.append(paths)
+    )
+
+    result = CliRunner().invoke(sandbox, [command, "hcs"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [(Path("."),)]
 
 
 @pytest.mark.parametrize(
@@ -76,4 +115,4 @@ def test_ssh_config_prints_only_the_host_block(fake_openshell: FakeOpenShell) ->
 
     result = CliRunner().invoke(sandbox, ["ssh-config", "hcs"])
 
-    assert result.output == "Host openshell-hcs\n"
+    assert result.output == "Host openshell-hcs.default\n    User sandbox\n"

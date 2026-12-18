@@ -27,9 +27,8 @@ ADD --checksum=${VM_DISK_DIGEST} --chmod=0644 https://quay.io/v2/podman/machine-
 # OpenShell's seccomp filter blocks memfd_create; this wrapper backs guest RAM with a tmpfs file.
 COPY --chmod=0755 qemu-system-x86_64 /usr/local/libexec/podman/qemu-system-x86_64
 
-# The Sandbox user. No other home directory: one on a Checkout's path, owned by a uid that is not
-# dev's inside the Sandbox, would hide the Checkout. uid 1000 matches the OpenShell gateway's
-# userns keep-id:uid=1000, which maps every Developer's own uid to it.
+# The Sandbox user. uid 1000 matches the OpenShell gateway's userns keep-id:uid=1000, which maps
+# every Developer's own uid to it.
 RUN useradd -u 1000 -m -s /bin/bash dev \
  && mkdir -p /run/user/1000 /home/dev/.config/containers \
  && chown dev: /run/user/1000 /home/dev/.config /home/dev/.config/containers

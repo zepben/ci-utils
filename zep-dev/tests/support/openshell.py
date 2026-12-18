@@ -1,3 +1,4 @@
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,14 +7,35 @@ from pydantic import SecretStr
 
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
 from zep_dev.agent_sandboxes.spec import (
+    SANDBOX_ENVIRONMENT,
     SandboxImage,
     SandboxName,
     SandboxSpec,
     VmReady,
     VmStatus,
+    sandbox_name,
 )
 
 IMAGE = SandboxImage(ref="localhost/zep-dev-sandbox:1", id="sha256:" + "5a" * 32)
+SANDBOX = sandbox_name("hcs-auth")
+# OpenShell's alias for it: the first Host line of its SSH config.
+ALIAS = f"openshell-{SANDBOX}.default"
+
+
+def copy_of(sandbox_home: Path, repository: Path) -> Path:
+    """A linked repository's copy, in a Sandbox that is a local directory."""
+    return sandbox_home / "git" / repository.name
+
+
+def sandbox_environment(home: Path) -> dict[str, str]:
+    """What the Sandbox's processes see, with home as HOME and no git config but their own."""
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        **SANDBOX_ENVIRONMENT,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
 
 
 @dataclass(frozen=True)
@@ -99,7 +121,7 @@ class FakeOpenShell:
 
     def ssh_config(self, gateway: Gateway, name: SandboxName) -> str:
         self.record("ssh-config", name)
-        return f"Host openshell-{name}\n"
+        return f"Host openshell-{name}.default\n    User sandbox\n"
 
     def delete_sandbox(self, gateway: Gateway, name: SandboxName) -> None:
         self.record("delete", name)

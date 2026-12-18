@@ -1,5 +1,5 @@
 # The Sandbox policy: OpenShell's default filesystem access plus what an interactive session and the VM need.
-# zep_dev.agent_sandboxes.sandbox_policy adds the runtime directory, the VM memory directory and each Checkout.
+# zep_dev.agent_sandboxes.sandbox_policy adds the runtime directory and the VM memory directory.
 # Agent hosts, and every host a credential is sent to, come from the OpenShell provider profiles attached to the Sandbox.
 version: 1
 filesystem_policy:

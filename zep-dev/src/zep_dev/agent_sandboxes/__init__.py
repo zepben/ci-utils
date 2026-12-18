@@ -1,1 +1,1 @@
-"""Sandboxes in which Agents work on a Developer's Checkouts."""
+"""Sandboxes in which Agents work on copies of a Developer's repositories."""

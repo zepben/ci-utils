@@ -21,6 +21,7 @@ from zep_dev.agent_sandboxes.spec import (
     VM_MEMORY_DIR,
     VM_STATUS_FILE,
     SandboxName,
+    SandboxPath,
     SandboxSpec,
     VmStarting,
     VmStatus,
@@ -88,19 +89,9 @@ class TmpfsMount(BaseModel):
     mode: int = 0o1777
 
 
-class BindMount(BaseModel):
-    type: Literal["bind"] = "bind"
-    source: str
-    target: str
-    read_only: bool
-    # Shared (:z), not private (:Z): a private relabel locks every other Sandbox on the same Checkout out. An escaped
-    # Sandbox still can't reach the rest of your home: that comes from its process's own SELinux categories.
-    selinux_label: Literal["shared"] = "shared"
-
-
 class PodmanDriverConfig(BaseModel):
     cdi_devices: list[str] = [KVM_CDI_DEVICE]
-    mounts: list[TmpfsMount | BindMount]
+    mounts: list[TmpfsMount]
 
 
 class DriverConfig(BaseModel):
@@ -134,16 +125,11 @@ class _ProviderList(_Response):
 
 
 def driver_config(spec: SandboxSpec) -> DriverConfig:
-    """The VM memory tmpfs, and each Checkout read-write with its `.git` read-only on top."""
-    checkouts = [
-        BindMount(source=str(path), target=str(path), read_only=read_only)
-        for checkout in spec.checkouts
-        for path, read_only in ((checkout, False), (checkout / ".git", True))
-    ]
+    """The VM memory tmpfs."""
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
-    return DriverConfig(podman=PodmanDriverConfig(mounts=[memory, *checkouts]))
+    return DriverConfig(podman=PodmanDriverConfig(mounts=[memory]))
 
 
 def create_arguments(
@@ -379,22 +365,25 @@ def report(gateway: Gateway, name: SandboxName) -> SandboxReport:
     return SandboxReport(environment, vm, nodes)
 
 
-# Decided inside the Sandbox, from the Checkouts in its environment, so one exec is enough.
-# Only a Checkout is the same directory in both: /tmp, for one, is the Sandbox's own.
-_SHELL = """
-dir=${ZEP_DEV_CHECKOUTS_ROOT:-$HOME}; IFS=:
-for checkout in $ZEP_DEV_CHECKOUTS; do case "$1/" in "$checkout"/*) dir=$1 ;; esac; done
-unset IFS; cd "$dir" && exec /bin/bash -l
-"""
+_SHELL = 'cd "$1" && exec /bin/bash -l'
 
 
-def shell_arguments(gateway: Gateway, name: SandboxName, cwd: Path) -> list[str]:
-    """An interactive login shell in cwd if it is inside a Checkout, otherwise in the Checkouts' root.
-
-    HOME is the fallback for a Sandbox created before ZEP_DEV_CHECKOUTS_ROOT existed.
-    """
+def shell_arguments(
+    gateway: Gateway, name: SandboxName, directory: SandboxPath
+) -> list[str]:
+    """An interactive login shell in a directory of the Sandbox."""
     return gateway.command(
-        "sandbox", "exec", "-n", name, "--tty", "--", "sh", "-c", _SHELL, "sh", str(cwd)
+        "sandbox",
+        "exec",
+        "-n",
+        name,
+        "--tty",
+        "--",
+        "sh",
+        "-c",
+        _SHELL,
+        "sh",
+        str(directory),
     )
 
 

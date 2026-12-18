@@ -137,13 +137,15 @@ start_vm() {                                      # a start hung once in about n
   timeout 120 podman machine start "$machine"
 }
 
-log "start machine=$machine checkouts=$ZEP_DEV_CHECKOUTS memory_mib=$ZEP_DEV_VM_MEMORY_MIB cpus=$(nproc)"
+log "start machine=$machine memory_mib=$ZEP_DEV_VM_MEMORY_MIB cpus=$(nproc)"
 status starting
 refresh_trust || fail "copying the proxy CA"
 write_credential_files || fail "writing the credential files"
 if ! podman machine inspect "$machine" >/dev/null 2>&1; then
   log "initialising the VM from the baked disk"
-  set --; IFS=:; for p in $ZEP_DEV_CHECKOUTS $HOME/.config/containers; do set -- "$@" --volume "$p:$p"; done; unset IFS
+  # Shared before any repository is linked, so the VM sees copies linked later.
+  mkdir -p "$HOME/git" || fail "creating ~/git"
+  set -- --volume "$HOME/git:$HOME/git" --volume "$HOME/.config/containers:$HOME/.config/containers"
   # Without SSL_CERT_FILE: podman machine init copies the file it names, OpenShell's 220 KB CA bundle, into the VM's
   # Ignition config, and the first boot reads that over QEMU fw_cfg for about 50 s. configure_vm gives the VM its trust.
   env -u SSL_CERT_FILE podman machine init "$machine" --image "${ZEP_DEV_VM_DISK:?}" --cpus "$(nproc)" --memory "$ZEP_DEV_VM_MEMORY_MIB" "$@" \

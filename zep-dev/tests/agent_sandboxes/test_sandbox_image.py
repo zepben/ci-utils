@@ -77,7 +77,7 @@ def test_gateway_maps_every_developer_to_the_sandbox_user() -> None:
 
 
 def test_vm_scripts_read_only_variables_zep_dev_or_the_sandbox_image_sets() -> None:
-    spec = SandboxSpec(name=sandbox_name("hcs"), checkouts=(Path("/a"),), image=IMAGE)
+    spec = SandboxSpec(name=sandbox_name("hcs"), image=IMAGE)
     image_env = set(re.findall(r"\b(ZEP_DEV_[A-Z_]+)=", containerfile()))
     read = set(
         re.findall(

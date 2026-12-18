@@ -40,18 +40,27 @@ VS Code remote setting: `claudeCode.claudeProcessWrapper` = `/opt/agents/bin/cla
 ## GitHub and Nexus
 
 `zep-dev sandbox create` reads credentials only for providers missing from the gateway.
-For each missing provider, it checks environment variables first, then a private file in
-`~/.config/zep-dev/credentials/` (or `$XDG_CONFIG_HOME/zep-dev/credentials/` if set).
+It reports the environment variable names or file it used, never the values.
 
-| Provider | Environment | File | Contents |
-| --- | --- | --- | --- |
-| GitHub | `GITHUB_TOKEN` | `github-token` | Classic token with `repo` and `read:packages`, **not** `write:packages` |
-| Nexus | `NEXUS_USERNAME` and `NEXUS_PASSWORD` | `nexus-credentials` | `username:password` |
+| Provider | Environment (first choice) | Otherwise |
+| --- | --- | --- |
+| GitHub | `GITHUB_TOKEN` | The password from the `ghcr.io` login in Podman or Docker |
+| Nexus | `NEXUS_USERNAME` and `NEXUS_PASSWORD` | The `zepben-maven` server in `~/.m2/settings.xml` |
 
-Set both Nexus variables or neither. Unset the variables to use the file. Keep credential
-files outside repositories and readable only by you. The old `--github-token-file` and
-`--nexus-credentials-file` options and their `ZEP_DEV_*_FILE` variables are no longer used.
-If you followed the previous setup, rename `credentials/nexus` to `credentials/nexus-credentials`.
+**GitHub:** Use a classic token with `repo` and `read:packages`, **not** `write:packages`.
+A registry login alone does not establish those permissions. zep-dev does not check scopes.
+If your registry token can publish packages or cannot read private repositories, set
+`GITHUB_TOKEN` to a suitable token before creating the provider.
+
+zep-dev looks for `ghcr.io` in `$XDG_RUNTIME_DIR/containers/auth.json` (when set),
+`~/.config/containers/auth.json`, then `~/.docker/config.json`. The first matching
+entry must contain inline `auth`. If you use a credential helper, set `GITHUB_TOKEN`.
+
+**Nexus:** Set both variables or neither. Maven's `username` and `password` can be
+plain text or a single `${env.NAME}` reference. For encrypted passwords or other
+expressions, set both variables directly.
+
+zep-dev no longer reads `~/.config/zep-dev/credentials/`.
 
 Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. Linking limits the initial checkout, not provider access.
 

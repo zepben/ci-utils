@@ -116,27 +116,6 @@ def test_standalone_secret_file_resolves_values_before_mutation(
     ]
 
 
-@pytest.mark.parametrize(
-    "auth", [123, {"token": "private-value"}], ids=["number", "mapping"]
-)
-def test_invalid_registry_credentials_are_rejected_without_exposing_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth: object
-) -> None:
-    import json
-
-    path = tmp_path / "auth.json"
-    path.write_text(json.dumps({"auths": {"ghcr.io": {"auth": auth}}}))
-    monkeypatch.setattr(secrets, "IMAGE_SECRET_PATHS", (path,))
-    with pytest.raises(
-        ValueError, match="invalid container registry configuration"
-    ) as failure:
-        secrets.resolve_registry_credential("ghcr.io")
-    assert "private-value" not in str(failure.value)
-    assert failure.value.__cause__ is not None
-    assert failure.value.__cause__.__traceback__ is not None
-    assert "private-value" not in str(failure.value.__cause__)
-
-
 def test_registry_configuration_is_the_first_valid_file_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

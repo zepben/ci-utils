@@ -1,4 +1,3 @@
-import base64
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -8,6 +7,7 @@ import pytest
 import yaml
 
 from tests.support.clock import FakeClock
+from tests.support.credentials import write_registry_login
 from tests.support.execution import FakeExecute, FakeExecuteFactory
 from tests.support.fixtures import (
     BindingsPayload,
@@ -222,10 +222,7 @@ def chart_resolver(monkeypatch: pytest.MonkeyPatch) -> RecordingChartResolver:
 @pytest.fixture
 def registry_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "auth.json"
-    credential = base64.b64encode(b"test-user:test-password").decode()
-    path.write_text(
-        json.dumps({"auths": {"ghcr.io": {"auth": credential}}}), encoding="utf-8"
-    )
+    write_registry_login(path, username="test-user", password="test-password")
     monkeypatch.setattr(secrets, "IMAGE_SECRET_PATHS", (path,))
     return path
 

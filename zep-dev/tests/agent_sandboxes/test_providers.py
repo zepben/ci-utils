@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.support.credentials import write_maven_settings, write_registry_login
 from zep_dev.agent_sandboxes import providers
 from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS, PROVIDER_KINDS
 from zep_dev.agent_sandboxes.resources import resource
@@ -51,33 +52,76 @@ def test_github_provider_also_serves_ghcr_as_ci_does() -> None:
     assert "ghcr.io" in {endpoint["host"] for endpoint in profile["endpoints"]}
 
 
-def test_github_token_file_uses_xdg_config_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_github_uses_docker_when_podman_has_only_unrelated_logins(
+    isolated_home: Path,
 ) -> None:
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    token = tmp_path / "zep-dev/credentials/github-token"
-    token.parent.mkdir(parents=True)
-    token.write_text("ghp_secret\n")
+    write_registry_login(
+        isolated_home / ".config/containers/auth.json",
+        registry="example.org",
+        password="unrelated",
+    )
+    write_registry_login(isolated_home / ".docker/config.json", password="docker-token")
 
     provider = read(GITHUB)
 
-    assert provider.name == GITHUB.profile()[0]
-    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "ghp_secret"
+    assert provider.source == "~/.docker/config.json (ghcr.io)"
+    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "docker-token"
 
 
-def test_environment_credentials_take_precedence_over_files(
-    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch
+def test_podman_runtime_login_precedes_persistent_login(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (credentials_dir / "github-token").write_text("file-token")
-    (credentials_dir / "nexus-credentials").write_text("invalid")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    runtime = tmp_path / "containers/auth.json"
+    write_registry_login(runtime, password="runtime-token")
+    write_registry_login(
+        isolated_home / ".config/containers/auth.json", password="persistent-token"
+    )
+
+    provider = read(GITHUB)
+
+    assert provider.source == f"{runtime} (ghcr.io)"
+    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "runtime-token"
+
+
+def test_github_reports_the_registry_error_and_the_environment_override(
+    isolated_home: Path,
+) -> None:
+    path = isolated_home / ".config/containers/auth.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("bad-secret")
+
+    with pytest.raises(
+        ZepDevError, match="invalid container registry configuration"
+    ) as error:
+        read(GITHUB)
+
+    message = str(error.value)
+    assert str(path) in message
+    assert "GITHUB_TOKEN" in message
+    assert "bad-secret" not in message
+
+
+def test_github_token_takes_precedence_over_registry_login(
+    podman_auth: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "env-token")
-    monkeypatch.setenv("NEXUS_USERNAME", "user")
+    provider = read(GITHUB)
+    assert provider.source == "GITHUB_TOKEN"
+    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "env-token"
+
+
+def test_nexus_environment_takes_precedence_over_maven_settings(
+    maven_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_USERNAME", "env-user")
     monkeypatch.setenv("NEXUS_PASSWORD", "pass:word")
 
-    assert read(GITHUB).credentials["GITHUB_TOKEN"].get_secret_value() == "env-token"
-    nexus = read(NEXUS).credentials
-    assert nexus["NEXUS_USERNAME"].get_secret_value() == "user"
-    assert nexus["NEXUS_PASSWORD"].get_secret_value() == "pass:word"
+    provider = read(NEXUS)
+
+    assert provider.source == "NEXUS_USERNAME and NEXUS_PASSWORD"
+    assert provider.credentials["NEXUS_USERNAME"].get_secret_value() == "env-user"
+    assert provider.credentials["NEXUS_PASSWORD"].get_secret_value() == "pass:word"
 
 
 @pytest.mark.parametrize(
@@ -85,9 +129,8 @@ def test_environment_credentials_take_precedence_over_files(
     [("NEXUS_USERNAME", "NEXUS_PASSWORD"), ("NEXUS_PASSWORD", "NEXUS_USERNAME")],
 )
 def test_partial_nexus_environment_never_falls_back_to_file(
-    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch, provided: str, missing: str
+    maven_settings: Path, monkeypatch: pytest.MonkeyPatch, provided: str, missing: str
 ) -> None:
-    (credentials_dir / "nexus-credentials").write_text("user:password")
     monkeypatch.setenv(provided, "secret")
 
     with pytest.raises(ZepDevError, match=missing) as error:
@@ -95,32 +138,68 @@ def test_partial_nexus_environment_never_falls_back_to_file(
     assert "secret" not in str(error.value)
 
 
-def test_blank_environment_token_is_an_error_even_with_a_token_file(
-    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch
+def test_blank_environment_token_is_an_error_even_with_a_registry_login(
+    podman_auth: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (credentials_dir / "github-token").write_text("file-token")
     monkeypatch.setenv("GITHUB_TOKEN", " ")
     with pytest.raises(ZepDevError, match="GITHUB_TOKEN"):
         read(GITHUB)
 
 
-def test_nexus_password_can_contain_colons(credentials_dir: Path) -> None:
-    (credentials_dir / "nexus-credentials").write_text("user:pass:with:colons\n")
-    credentials = read(NEXUS).credentials
-    assert credentials["NEXUS_USERNAME"].get_secret_value() == "user"
-    assert credentials["NEXUS_PASSWORD"].get_secret_value() == "pass:with:colons"
-
-
-@pytest.mark.parametrize("text", ["user", "user:", ":pass"])
-def test_nexus_credentials_without_username_and_password_are_refused(
-    credentials_dir: Path, text: str
+def test_nexus_selects_the_named_server_in_namespaced_maven_settings(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (credentials_dir / "nexus-credentials").write_text(text)
-    with pytest.raises(ZepDevError, match="username:password"):
+    maven_settings = isolated_home / ".m2/settings.xml"
+    maven_settings.parent.mkdir()
+    monkeypatch.setenv("MAVEN_USER", "developer")
+    monkeypatch.setenv("MAVEN_PASS", "secret:password")
+    maven_settings.write_text("""
+    <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"><servers>
+        <server><id>other</id><username>wrong</username><password>wrong</password></server>
+        <server><id>zepben-maven</id>
+            <username>${env.MAVEN_USER}</username><password>${env.MAVEN_PASS}</password>
+        </server>
+    </servers></settings>""")
+    credentials = read(NEXUS).credentials
+    assert credentials["NEXUS_USERNAME"].get_secret_value() == "developer"
+    assert credentials["NEXUS_PASSWORD"].get_secret_value() == "secret:password"
+
+
+@pytest.mark.parametrize(
+    ("password", "reason"),
+    [
+        ("", "missing password"),
+        ("{encrypted-secret}", "encrypted password"),
+        ("${secret}", "unsupported expression in password"),
+        ("${env.MISSING_TEST_SECRET}", "MISSING_TEST_SECRET is unset or empty"),
+    ],
+)
+def test_unavailable_maven_password_names_the_reason_and_override_without_disclosing_values(
+    isolated_home: Path, password: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MISSING_TEST_SECRET", raising=False)
+    write_maven_settings(isolated_home / ".m2/settings.xml", password=password)
+
+    with pytest.raises(ZepDevError, match=reason) as error:
         read(NEXUS)
 
+    assert "NEXUS_USERNAME and NEXUS_PASSWORD" in str(error.value)
+    assert "secret" not in str(error.value)
 
-def test_empty_credential_file_is_refused(credentials_dir: Path) -> None:
-    (credentials_dir / "github-token").write_text("\n")
-    with pytest.raises(ZepDevError, match="github-token is empty"):
-        read(GITHUB)
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        ("<invalid", "invalid Maven settings XML"),
+        ("<settings/>", "no matching Maven server"),
+    ],
+)
+def test_missing_maven_server_or_invalid_xml_names_the_required_server(
+    isolated_home: Path, settings: str, reason: str
+) -> None:
+    path = isolated_home / ".m2/settings.xml"
+    path.parent.mkdir()
+    path.write_text(settings)
+    with pytest.raises(ZepDevError, match=reason) as error:
+        read(NEXUS)
+    assert "zepben-maven" in str(error.value)

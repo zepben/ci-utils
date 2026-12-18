@@ -79,11 +79,9 @@ def test_create_runs_its_steps_in_order(fake_openshell: FakeOpenShell) -> None:
 
 
 def test_create_reports_each_step(
-    fake_openshell: FakeOpenShell, credentials_dir: Path
+    fake_openshell: FakeOpenShell, maven_settings: Path
 ) -> None:
     fake_openshell.providers.add(GITHUB_PROVIDER)
-    nexus = credentials_dir / "nexus-credentials"
-    nexus.write_text("will:secret\n")
     messages: list[str] = []
 
     create(progress=messages.append)
@@ -91,7 +89,7 @@ def test_create_reports_each_step(
     assert messages == [
         "Creating Sandbox hcs",
         f"  creating the Nexus OpenShell provider {NEXUS_PROVIDER}",
-        "    from ~/.config/zep-dev/credentials/nexus-credentials",
+        "    from ~/.m2/settings.xml (zepben-maven)",
         "  creating the OpenShell sandbox",
         "  waiting for the Sandbox to be ready",
         "  waiting for the VM",
@@ -143,9 +141,9 @@ def test_create_reports_all_missing_credentials_before_creating_any_provider(
         create()
 
     message = str(error.value)
-    assert "GITHUB_TOKEN" in message and "github-token" in message
+    assert "GITHUB_TOKEN" in message and "ghcr.io" in message
     assert "NEXUS_USERNAME and NEXUS_PASSWORD" in message
-    assert "nexus-credentials" in message and "username:password" in message
+    assert ".m2/settings.xml" in message and "zepben-maven" in message
     assert fake_openshell.operations() == ["gateway", "find"]
 
 
@@ -160,38 +158,41 @@ def test_create_does_not_provision_github_when_nexus_credentials_are_missing(
     assert fake_openshell.operations() == ["gateway", "find"]
 
 
-def test_missing_providers_are_created_from_their_credential_files_before_the_sandbox(
-    fake_openshell: FakeOpenShell, credentials_dir: Path
+def test_missing_providers_use_the_host_registry_login_and_maven_server_before_creation(
+    fake_openshell: FakeOpenShell, podman_auth: Path, maven_settings: Path
 ) -> None:
-    token, nexus = (
-        credentials_dir / "github-token",
-        credentials_dir / "nexus-credentials",
-    )
-    token.write_text("ghp_secret\n")
-    nexus.write_text("will:secret\n")
+    messages: list[str] = []
+    create(progress=messages.append)
 
-    create()
-
+    assert "    from ~/.config/containers/auth.json (ghcr.io)" in messages
+    assert "    from ~/.m2/settings.xml (zepben-maven)" in messages
+    assert "secret" not in "\n".join(messages)
     assert fake_openshell.credentials == {
         GITHUB_PROVIDER: {"GITHUB_TOKEN": "ghp_secret"},
-        NEXUS_PROVIDER: {"NEXUS_USERNAME": "will", "NEXUS_PASSWORD": "secret"},
+        NEXUS_PROVIDER: {"NEXUS_USERNAME": "user", "NEXUS_PASSWORD": "secret"},
     }
-    assert fake_openshell.operations()[2:6] == [
+    assert fake_openshell.operations() == [
+        "gateway",
+        "find",
         "profiles",
         "create-provider",
         "create-provider",
         "create",
+        "wait-ready",
+        "wait-vm",
     ]
 
 
 def test_existing_providers_ignore_incomplete_environment_and_invalid_files(
     fake_openshell: FakeOpenShell,
     monkeypatch: pytest.MonkeyPatch,
-    credentials_dir: Path,
+    isolated_home: Path,
 ) -> None:
     fake_openshell.providers |= OURS
     monkeypatch.setenv("NEXUS_USERNAME", "user")
-    (credentials_dir / "github-token").write_text("")
+    auth = isolated_home / ".config/containers/auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text("invalid")
 
     create()
 

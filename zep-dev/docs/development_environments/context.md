@@ -265,13 +265,13 @@ creation and lives in `chart_sources.py`.
 | `images.py` | Listing cluster images and loading or exporting image archives |
 | `discovery.py`, `diagnostics.py` | Describing a live Environment (`environment describe`), failure diagnostics |
 | `cli.py` | Arguments, calling workflows, output |
-| `documents.py`, `registry_config.py` | Duplicate-safe YAML loading, registry authentication configuration |
+| `documents.py` | Duplicate-safe YAML loading |
 
 Generated payload types live with their integration. A database service's provider
 module supplies its in-cluster address as `kubernetes.ServiceAddress`.
 
 Outside the package: `ci/` (the separate CI context); `infrastructure/` (shared
-command execution, managed tools and their installation, registry discovery and
+command execution, managed tools and their installation, registry discovery, credential parsing and
 GitHub integration);
 `charts/` (shared chart metadata, versioning, runtime-contract references and chart
 helpers). `commands/chart/`, `commands/runtime_contract/` and `commands/tools/`

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.credentials import write_maven_settings, write_registry_login
 from tests.support.git import commit_all, git, init_repository
 from tests.support.openshell import (
     ALIAS,
@@ -39,6 +40,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     for key in ("GITHUB_TOKEN", "NEXUS_USERNAME", "NEXUS_PASSWORD"):
         monkeypatch.delenv(key, raising=False)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="zd-") as state:
@@ -47,10 +49,17 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
 
 
 @pytest.fixture
-def credentials_dir(isolated_home: Path) -> Path:
-    directory = isolated_home / ".config/zep-dev/credentials"
-    directory.mkdir(parents=True)
-    return directory
+def podman_auth(isolated_home: Path) -> Path:
+    path = isolated_home / ".config/containers/auth.json"
+    write_registry_login(path, password="ghp_secret")
+    return path
+
+
+@pytest.fixture
+def maven_settings(isolated_home: Path) -> Path:
+    path = isolated_home / ".m2/settings.xml"
+    write_maven_settings(path, password="secret")
+    return path
 
 
 @pytest.fixture(autouse=True)

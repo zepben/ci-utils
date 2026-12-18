@@ -3,7 +3,6 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import Annotated, NewType, Self
 
@@ -31,7 +30,7 @@ SANDBOX_IMAGE_LABEL = "com.zepben.zep-dev.sandbox-image"
 SANDBOX_IMAGE_CONTRACT = "1"
 DEFAULT_SANDBOX_IMAGE = f"localhost/zep-dev-sandbox:{SANDBOX_IMAGE_CONTRACT}"
 # Every Developer is this user in a Sandbox: the OpenShell gateway maps the Developer's own uid
-# to it (userns keep-id:uid=1000), so Checkouts keep their owner on the host.
+# to it (userns keep-id:uid=1000).
 SANDBOX_UID = 1000
 SANDBOX_HOME = SandboxPath(PurePosixPath("/home/dev"))
 RUNTIME_DIR = SandboxPath(PurePosixPath(f"/run/user/{SANDBOX_UID}"))
@@ -62,12 +61,46 @@ SANDBOX_ENVIRONMENT = {
     "JAVA_TOOL_OPTIONS": f"-Djava.net.preferIPv4Stack=true {JAVA_TRUST_OPTIONS}",
     # Git over HTTPS to github.com sends GITHUB_TOKEN, the placeholder zep-dev's GitHub OpenShell
     # provider sets; OpenShell's proxy replaces it with the token on the way out.
-    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_COUNT": "3",
     "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
     "GIT_CONFIG_VALUE_0": (
         '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
     ),
+    # The provider carries only HTTPS: SSH-style GitHub URLs are read as HTTPS.
+    "GIT_CONFIG_KEY_1": "url.https://github.com/.insteadOf",
+    "GIT_CONFIG_VALUE_1": "git@github.com:",
+    "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
+    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
 }
+# A linked repository's copy in the Sandbox is REPOSITORIES_DIR/<its Sandbox name>.
+REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
+
+
+@dataclass(frozen=True)
+class SandboxPaths:
+    """A Sandbox's operational directory on the host, and the files zep-dev keeps there."""
+
+    directory: Path
+
+    @property
+    def ssh_config(self) -> Path:
+        """OpenShell's SSH Host block for the Sandbox, as `sandbox ssh-config` prints it."""
+        return self.directory / "ssh_config"
+
+    @property
+    def repositories(self) -> Path:
+        """The linked repositories: one absolute git common dir per line."""
+        return self.directory / "repositories"
+
+
+def sandbox_paths(environ: Mapping[str, str], name: SandboxName) -> SandboxPaths:
+    configured = environ.get("XDG_STATE_HOME")
+    state_home = (
+        Path(configured) if configured else Path(environ["HOME"]) / ".local/state"
+    )
+    if not state_home.is_absolute():
+        raise ValueError("XDG_STATE_HOME must be an absolute path")
+    return SandboxPaths(state_home / "zep-dev/sandboxes" / name)
 
 
 def sandbox_name(value: str) -> SandboxName:
@@ -77,18 +110,6 @@ def sandbox_name(value: str) -> SandboxName:
             " digits and single hyphens, starting and ending with a letter or digit"
         )
     return SandboxName(value)
-
-
-def _checkout_path(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError(f"Checkout {path} must be an absolute path")
-    if ":" in str(path):
-        # The VM keeper reads the Checkouts from one ':'-joined variable.
-        raise ValueError(f"Checkout {path} must not contain ':'")
-    return path
-
-
-type CheckoutPath = Annotated[Path, AfterValidator(_checkout_path)]
 
 
 class VmMemory(BaseModel):
@@ -138,38 +159,20 @@ class SandboxSpec(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     name: Annotated[SandboxName, AfterValidator(sandbox_name)]
-    checkouts: tuple[CheckoutPath, ...] = Field(min_length=1)
     vm_memory: VmMemory = VmMemory(gib=8)
     image: SandboxImage
 
     def environment(self) -> dict[str, str]:
         """The spec as the OpenShell sandbox's environment, so it can be read back from the Sandbox."""
         return {
-            "ZEP_DEV_CHECKOUTS": ":".join(str(path) for path in self.checkouts),
             "ZEP_DEV_VM_MEMORY_MIB": str(self.vm_memory.mib),
             "ZEP_DEV_IMAGE": self.image.ref,
             "ZEP_DEV_IMAGE_ID": self.image.id,
         }
 
-    @property
-    def checkouts_root(self) -> Path:
-        """The deepest directory holding every Checkout: a shell lands there and can list it.
-
-        Never /, which would make the whole Sandbox image readable.
-        """
-        # Checkouts differ in depth: the shared parts end with the shortest.
-        components = zip(*(c.parts for c in self.checkouts), strict=False)
-        shared = takewhile(lambda parts: len(set(parts)) == 1, components)
-        root = Path(*(parts[0] for parts in shared))
-        return self.checkouts[0] if root == Path("/") else root
-
     def create_environment(self) -> dict[str, str]:
-        """The OpenShell sandbox's environment: the spec, its Checkouts' root and the Sandbox's fixed settings."""
-        return (
-            self.environment()
-            | {"ZEP_DEV_CHECKOUTS_ROOT": str(self.checkouts_root)}
-            | SANDBOX_ENVIRONMENT
-        )
+        """The OpenShell sandbox's environment: the spec and the Sandbox's fixed settings."""
+        return self.environment() | SANDBOX_ENVIRONMENT
 
     @classmethod
     def from_environment(
@@ -179,9 +182,6 @@ class SandboxSpec(BaseModel):
         try:
             return cls(
                 name=name,
-                checkouts=tuple(
-                    Path(p) for p in environment["ZEP_DEV_CHECKOUTS"].split(":")
-                ),
                 vm_memory=VmMemory(
                     gib=int(environment["ZEP_DEV_VM_MEMORY_MIB"]) // 1024
                 ),

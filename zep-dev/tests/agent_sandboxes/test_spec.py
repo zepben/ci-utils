@@ -14,10 +14,9 @@ from zep_dev.agent_sandboxes.spec import (
     VmStarting,
     VmStatus,
     sandbox_name,
+    sandbox_paths,
     vm_status,
 )
-
-HCS = Path("/home/u/git/hcs")
 
 
 @pytest.mark.parametrize("name", ["a", "hcs", "1abc", "hcs-2", "a" * 19])
@@ -35,24 +34,7 @@ def test_sandbox_name_refuses_what_openshell_refuses(name: str) -> None:
 
 def test_sandbox_spec_validates_its_name() -> None:
     with pytest.raises(ValidationError, match="must be 1 to 19 lowercase letters"):
-        SandboxSpec(name="Bad_Name", checkouts=(HCS,), image=IMAGE)  # type: ignore[arg-type]
-
-
-def test_sandbox_spec_needs_a_checkout() -> None:
-    with pytest.raises(ValidationError, match="at least 1 item"):
-        SandboxSpec(name=sandbox_name("hcs"), checkouts=(), image=IMAGE)
-
-
-def test_checkout_must_be_absolute() -> None:
-    with pytest.raises(ValidationError, match="must be an absolute path"):
-        SandboxSpec(name=sandbox_name("hcs"), checkouts=(Path("git/hcs"),), image=IMAGE)
-
-
-def test_checkout_must_not_contain_the_list_separator() -> None:
-    with pytest.raises(ValidationError, match="must not contain ':'"):
-        SandboxSpec(
-            name=sandbox_name("hcs"), checkouts=(Path("/home/u/a:b"),), image=IMAGE
-        )
+        SandboxSpec(name="Bad_Name", image=IMAGE)  # type: ignore[arg-type]
 
 
 def test_vm_memory_sizes_derive_from_the_vm_memory() -> None:
@@ -73,7 +55,7 @@ def test_vm_memory_refuses_anything_but_whole_gib(text: str) -> None:
 
 
 def test_sandbox_spec_defaults_to_an_8gib_vm() -> None:
-    spec = SandboxSpec(name=sandbox_name("hcs"), checkouts=(HCS,), image=IMAGE)
+    spec = SandboxSpec(name=sandbox_name("hcs"), image=IMAGE)
     assert spec.vm_memory == VmMemory(gib=8)
 
 
@@ -85,14 +67,8 @@ def test_sandbox_image_is_pinned_by_its_id() -> None:
 
 
 def test_sandbox_spec_is_recorded_in_the_environment() -> None:
-    spec = SandboxSpec(
-        name=sandbox_name("hcs"),
-        checkouts=(HCS, Path("/home/u/git/ewb")),
-        vm_memory=VmMemory(gib=4),
-        image=IMAGE,
-    )
+    spec = SandboxSpec(name=sandbox_name("hcs"), vm_memory=VmMemory(gib=4), image=IMAGE)
     assert spec.environment() == {
-        "ZEP_DEV_CHECKOUTS": "/home/u/git/hcs:/home/u/git/ewb",
         "ZEP_DEV_VM_MEMORY_MIB": "4096",
         "ZEP_DEV_IMAGE": "localhost/zep-dev-sandbox:1",
         "ZEP_DEV_IMAGE_ID": IMAGE.id,
@@ -105,44 +81,6 @@ def test_sandbox_environment_points_podman_at_the_vm_of_the_sandbox_user() -> No
     )
     assert SANDBOX_ENVIRONMENT["ZEP_DEV_STATE_DIR"] == "/home/dev/.local/state/zep-dev"
     assert SANDBOX_ENVIRONMENT["ZEP_DEV_VM_MEMORY_DIR"] == "/var/lib/zep-dev/vm-memory"
-
-
-def test_create_environment_adds_the_checkouts_root_and_the_fixed_settings() -> None:
-    spec = SandboxSpec(name=sandbox_name("hcs"), checkouts=(HCS,), image=IMAGE)
-    assert spec.create_environment() == (
-        spec.environment() | {"ZEP_DEV_CHECKOUTS_ROOT": str(HCS)} | SANDBOX_ENVIRONMENT
-    )
-
-
-def _checkouts_root(*checkouts: str) -> Path:
-    spec = SandboxSpec(
-        name=sandbox_name("hcs"), checkouts=tuple(map(Path, checkouts)), image=IMAGE
-    )
-    return spec.checkouts_root
-
-
-def test_checkouts_root_is_the_checkout_when_there_is_one() -> None:
-    assert _checkouts_root("/home/u/git/hcs") == HCS
-
-
-@pytest.mark.parametrize(
-    ("checkouts", "root"),
-    [
-        (("/home/u/git/hcs", "/home/u/git/ewb"), "/home/u/git"),
-        (("/home/u/git/hcs", "/home/u/work/ewb"), "/home/u"),
-        (("/home/u/git/a", "/home/u/git/ab"), "/home/u/git"),
-        (("/home/u/git", "/home/u/git/hcs"), "/home/u/git"),
-    ],
-    ids=["siblings", "cousins", "name-prefix-only", "nested"],
-)
-def test_checkouts_root_is_the_deepest_directory_holding_every_checkout(
-    checkouts: tuple[str, ...], root: str
-) -> None:
-    assert _checkouts_root(*checkouts) == Path(root)
-
-
-def test_checkouts_root_is_never_the_filesystem_root() -> None:
-    assert _checkouts_root("/home/u/git/hcs", "/srv/ewb") == HCS
 
 
 @pytest.mark.parametrize(
@@ -165,15 +103,31 @@ def test_unexpected_vm_status_is_a_bug_not_a_user_error() -> None:
 
 
 def test_sandbox_spec_is_read_back_from_its_environment() -> None:
-    spec = SandboxSpec(
-        name=sandbox_name("hcs"),
-        checkouts=(HCS, Path("/home/u/git/ewb")),
-        vm_memory=VmMemory(gib=4),
-        image=IMAGE,
-    )
+    spec = SandboxSpec(name=sandbox_name("hcs"), vm_memory=VmMemory(gib=4), image=IMAGE)
     assert SandboxSpec.from_environment(spec.name, spec.environment()) == spec
 
 
 def test_environment_without_a_sandbox_spec_is_a_bug() -> None:
-    with pytest.raises(RuntimeError, match="no 'ZEP_DEV_CHECKOUTS'"):
+    with pytest.raises(RuntimeError, match="no 'ZEP_DEV_VM_MEMORY_MIB'"):
         SandboxSpec.from_environment(sandbox_name("hcs"), {})
+
+
+def test_a_sandboxs_operational_directory_lies_under_xdg_state_home() -> None:
+    paths = sandbox_paths(
+        {"HOME": "/home/u", "XDG_STATE_HOME": "/state"}, sandbox_name("hcs")
+    )
+    assert paths.directory == Path("/state/zep-dev/sandboxes/hcs")
+    assert paths.ssh_config == Path("/state/zep-dev/sandboxes/hcs/ssh_config")
+    assert paths.repositories == Path("/state/zep-dev/sandboxes/hcs/repositories")
+
+
+def test_a_sandboxs_operational_directory_defaults_under_home() -> None:
+    paths = sandbox_paths({"HOME": "/home/u"}, sandbox_name("hcs"))
+    assert paths.directory == Path("/home/u/.local/state/zep-dev/sandboxes/hcs")
+
+
+def test_a_relative_xdg_state_home_is_refused() -> None:
+    with pytest.raises(ValueError, match="XDG_STATE_HOME must be an absolute path"):
+        sandbox_paths(
+            {"HOME": "/home/u", "XDG_STATE_HOME": "state"}, sandbox_name("hcs")
+        )

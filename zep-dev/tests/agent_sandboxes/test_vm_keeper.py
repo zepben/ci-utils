@@ -86,11 +86,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
     trust = home / ".config/containers/zep-dev"
     proxy_ca = tmp_path / "proxy-ca"
     proxy_ca.mkdir()
-    spec = SandboxSpec(
-        name=sandbox_name("hcs"),
-        checkouts=(Path("/home/u/git/hcs"), Path("/home/u/git/ewb")),
-        image=IMAGE,
-    )
+    spec = SandboxSpec(name=sandbox_name("hcs"), image=IMAGE)
 
     def run(
         *,
@@ -157,18 +153,15 @@ def test_vm_keeper_initialises_the_vm_once_and_starts_kind_nodes_afterwards(
     assert first.status == later.status == "ready"
 
 
-def test_vm_is_initialised_from_the_baked_disk_and_shares_each_checkout_and_the_registry_credentials(
+def test_vm_is_initialised_from_the_baked_disk_and_shares_the_repositories_and_the_registry_credentials(
     run_vm_keeper: RunVmKeeper,
 ) -> None:
     run = run_vm_keeper(machine_exists=False)
     [init] = [call for call in run.podman_calls if call.startswith("machine init")]
-    containers = run.home / ".config/containers"
+    git, containers = run.home / "git", run.home / ".config/containers"
     assert f" --image {VM_DISK} " in init
-    assert init.endswith(
-        " --volume /home/u/git/hcs:/home/u/git/hcs"
-        " --volume /home/u/git/ewb:/home/u/git/ewb"
-        f" --volume {containers}:{containers}"
-    )
+    assert init.endswith(f" --volume {git}:{git} --volume {containers}:{containers}")
+    assert git.is_dir()
 
 
 def test_vm_is_initialised_without_the_sandbox_ca_bundle(

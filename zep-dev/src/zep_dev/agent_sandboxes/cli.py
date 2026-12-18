@@ -31,6 +31,13 @@ def _vm_memory(ctx: click.Context, param: click.Parameter, value: str) -> VmMemo
 
 
 name_argument = click.argument("name", callback=_name)
+repositories_argument = click.argument(
+    "repository_paths", nargs=-1, type=click.Path(path_type=Path)
+)
+
+
+def _progress(message: str) -> None:
+    click.echo(message, err=True)
 
 
 @click.group(help="Create and manage Sandboxes in which Agents work")
@@ -38,15 +45,22 @@ def sandbox() -> None:
     pass
 
 
-@sandbox.command("create", help="Create a Sandbox for one or more Checkouts")
+@sandbox.command("create", help="Create a Sandbox")
 @name_argument
 @click.option(
-    "--checkout",
-    "checkout_paths",
+    "--link",
+    "link_paths",
     multiple=True,
+    is_flag=False,
+    flag_value=".",
     type=click.Path(path_type=Path),
-    help="A Git working tree, at a path the host's Podman sees too; repeatable."
-    " Default: the one containing the current directory",
+    help="Link a repository once the Sandbox is ready; repeatable."
+    " Without a value, the one containing the current directory",
+)
+@click.option(
+    "--enter",
+    is_flag=True,
+    help="Open a shell in the Sandbox once everything succeeded",
 )
 @click.option(
     "--vm-memory",
@@ -80,7 +94,8 @@ def sandbox() -> None:
 )
 def create_command(
     name: SandboxName,
-    checkout_paths: tuple[Path, ...],
+    link_paths: tuple[Path, ...],
+    enter: bool,
     vm_memory: VmMemory,
     image: str,
     github_token_file: Path | None,
@@ -88,12 +103,36 @@ def create_command(
 ) -> None:
     lifecycle.create(
         name,
-        checkout_paths,
+        link_paths,
         vm_memory=vm_memory,
         image=image,
         credential_files={GITHUB: github_token_file, NEXUS: nexus_credentials_file},
-        progress=lambda message: click.echo(message, err=True),
+        enter=enter,
+        progress=_progress,
     )
+
+
+@sandbox.command(
+    "link",
+    help="Give a Sandbox its own copy of each repository, on the branch checked out."
+    " Default: the repository containing the current directory",
+)
+@name_argument
+@repositories_argument
+def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
+    lifecycle.link(name, repository_paths or (Path("."),), _progress)
+
+
+@sandbox.command(
+    "unlink",
+    help="Fetch everything a Sandbox's copy of each repository holds, uncommitted work"
+    " included, then delete the copy. Default: the repository containing the current"
+    " directory",
+)
+@name_argument
+@repositories_argument
+def unlink_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
+    lifecycle.unlink(name, repository_paths or (Path("."),), _progress)
 
 
 @sandbox.command("list", help="Print the names of all Sandboxes")
@@ -110,7 +149,7 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="Open a login shell in a Sandbox, in the current Checkout or where the Checkouts are",
+    help="Open a login shell in a Sandbox, in the current repository's copy, otherwise HOME",
 )
 @name_argument
 def shell_command(name: SandboxName) -> None:
@@ -134,7 +173,16 @@ def denials_command(name: SandboxName, follow: bool) -> None:
         click.echo(line)
 
 
-@sandbox.command("destroy", help="Delete a Sandbox, its VM and everything in it")
+@sandbox.command(
+    "destroy",
+    help="Fetch and unlink every repository, then delete a Sandbox, its VM and"
+    " everything in it",
+)
 @name_argument
-def destroy_command(name: SandboxName) -> None:
-    lifecycle.destroy(name)
+@click.option(
+    "--discard",
+    is_flag=True,
+    help="Delete without fetching: work only in the Sandbox is lost",
+)
+def destroy_command(name: SandboxName, discard: bool) -> None:
+    lifecycle.destroy(name, discard=discard, progress=_progress)

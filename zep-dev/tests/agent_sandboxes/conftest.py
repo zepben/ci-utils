@@ -39,9 +39,18 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    for key in ("GITHUB_TOKEN", "NEXUS_USERNAME", "NEXUS_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="zd-") as state:
         monkeypatch.setenv("XDG_STATE_HOME", state)
         yield home
+
+
+@pytest.fixture
+def credentials_dir(isolated_home: Path) -> Path:
+    directory = isolated_home / ".config/zep-dev/credentials"
+    directory.mkdir(parents=True)
+    return directory
 
 
 @pytest.fixture(autouse=True)

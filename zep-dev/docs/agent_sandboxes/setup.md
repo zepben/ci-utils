@@ -39,16 +39,26 @@ VS Code remote setting: `claudeCode.claudeProcessWrapper` = `/opt/agents/bin/cla
 
 ## GitHub and Nexus
 
-For the first `create`, point these at private files outside your repositories:
+`zep-dev sandbox create` reads credentials only for providers missing from the gateway.
+For each missing provider, it checks environment variables first, then a private file in
+`~/.config/zep-dev/credentials/` (or `$XDG_CONFIG_HOME/zep-dev/credentials/` if set).
 
-```sh
-# Classic token: repo and read:packages, NOT write:packages
-export ZEP_DEV_GITHUB_TOKEN_FILE="$HOME/.config/zep-dev/credentials/github-token"
-# username:password
-export ZEP_DEV_NEXUS_CREDENTIALS_FILE="$HOME/.config/zep-dev/credentials/nexus"
-```
+| Provider | Environment | File | Contents |
+| --- | --- | --- | --- |
+| GitHub | `GITHUB_TOKEN` | `github-token` | Classic token with `repo` and `read:packages`, **not** `write:packages` |
+| Nexus | `NEXUS_USERNAME` and `NEXUS_PASSWORD` | `nexus-credentials` | `username:password` |
 
-Existing providers ignore these files. Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. Linking limits the initial checkout, not provider access.
+Set both Nexus variables or neither. Unset the variables to use the file. Keep credential
+files outside repositories and readable only by you. The old `--github-token-file` and
+`--nexus-credentials-file` options and their `ZEP_DEV_*_FILE` variables are no longer used.
+If you followed the previous setup, rename `credentials/nexus` to `credentials/nexus-credentials`.
+
+Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. Linking limits the initial checkout, not provider access.
+
+Destroying a Sandbox does not remove its providers. To replace a credential, first retire
+Sandboxes using that shared provider. Run `openshell -g zep-dev provider list`, then
+`openshell -g zep-dev provider delete NAME` for the affected provider only. The next
+`zep-dev sandbox create` reads the replacement credential.
 
 ## LiteLLM
 

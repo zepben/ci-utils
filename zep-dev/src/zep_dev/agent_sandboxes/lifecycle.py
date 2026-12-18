@@ -4,7 +4,7 @@ import os
 import shlex
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, assert_never
@@ -19,7 +19,7 @@ from zep_dev.agent_sandboxes import (
 )
 from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
-from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS, NewProvider, ProviderKind
+from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS, NewProvider
 from zep_dev.agent_sandboxes.spec import (
     REPOSITORIES_DIR,
     SANDBOX_HOME,
@@ -68,7 +68,6 @@ def create(
     *,
     vm_memory: VmMemory,
     image: str,
-    credential_files: Mapping[ProviderKind, Path | None],
     enter: bool,
     progress: Progress,
 ) -> None:
@@ -80,7 +79,6 @@ def create(
         link_paths,
         vm_memory=vm_memory,
         image=image,
-        credential_files=credential_files,
     )
     if plan.paths.directory.exists():
         progress(f"Removing the stale operational directory {plan.paths.directory}")
@@ -101,7 +99,6 @@ def preflight(
     *,
     vm_memory: VmMemory,
     image: str,
-    credential_files: Mapping[ProviderKind, Path | None],
 ) -> CreationPlan:
     """Resolve creation inputs after gateway startup; read credentials only for missing providers."""
     paths = _paths(name)
@@ -127,7 +124,7 @@ def preflight(
     return CreationPlan(
         spec,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
-        providers.new_providers(missing, credential_files),
+        providers.new_providers(missing),
         paths,
     )
 

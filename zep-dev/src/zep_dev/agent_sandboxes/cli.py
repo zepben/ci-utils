@@ -5,7 +5,6 @@ from pathlib import Path
 import click
 
 from zep_dev.agent_sandboxes import lifecycle
-from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.agent_sandboxes.spec import (
     DEFAULT_SANDBOX_IMAGE,
     SANDBOX_IMAGE_CONTRACT,
@@ -76,37 +75,18 @@ def sandbox() -> None:
     help="The Sandbox image, built from ci-utils' sandbox-image/ or FROM it;"
     f" it must carry the label {SANDBOX_IMAGE_LABEL}={SANDBOX_IMAGE_CONTRACT}",
 )
-@click.option(
-    GITHUB.option,
-    "github_token_file",
-    type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
-    envvar="ZEP_DEV_GITHUB_TOKEN_FILE",
-    help=f"For the GitHub OpenShell provider: {GITHUB.wanted}. Read only when that"
-    " provider does not exist yet; - reads standard input",
-)
-@click.option(
-    NEXUS.option,
-    "nexus_credentials_file",
-    type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
-    envvar="ZEP_DEV_NEXUS_CREDENTIALS_FILE",
-    help=f"For the Nexus OpenShell provider: {NEXUS.wanted}. Read only when that"
-    " provider does not exist yet; - reads standard input",
-)
 def create_command(
     name: SandboxName,
     link_paths: tuple[Path, ...],
     enter: bool,
     vm_memory: VmMemory,
     image: str,
-    github_token_file: Path | None,
-    nexus_credentials_file: Path | None,
 ) -> None:
     lifecycle.create(
         name,
         link_paths,
         vm_memory=vm_memory,
         image=image,
-        credential_files={GITHUB: github_token_file, NEXUS: nexus_credentials_file},
         enter=enter,
         progress=_progress,
     )

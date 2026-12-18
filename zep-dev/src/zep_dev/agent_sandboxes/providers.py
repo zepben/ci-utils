@@ -5,8 +5,8 @@ endpoints of each provider's profile, which allow reads only.
 """
 
 import hashlib
-import sys
-from collections.abc import Callable, Mapping
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,13 +18,13 @@ from zep_dev.errors import ZepDevError
 
 @dataclass(frozen=True)
 class ProviderKind:
-    """One of zep-dev's providers, and the credential file it is created from."""
+    """One of zep-dev's providers, and the credentials it needs."""
 
     name: str
     title: str
-    option: str
+    variables: tuple[str, ...]
+    filename: str
     wanted: str
-    credentials: Callable[[str], dict[str, SecretStr]]
 
     def profile(self) -> tuple[str, str]:
         """Its profile's id, from a hash of the packaged profile, and the document to import.
@@ -37,41 +37,26 @@ class ProviderKind:
         return profile, f"id: {profile}\n{content}"
 
 
-def _github_credentials(text: str) -> dict[str, SecretStr]:
-    return {"GITHUB_TOKEN": SecretStr(text)}
-
-
-def _nexus_credentials(text: str) -> dict[str, SecretStr]:
-    # Both halves become placeholders: the proxy resolves every placeholder in a decoded
-    # Basic credential, so the Sandbox never sees the username either.
-    username, _, password = text.partition(":")
-    if not username or not password:
-        raise ValueError("must hold username:password")
-    return {
-        "NEXUS_USERNAME": SecretStr(username),
-        "NEXUS_PASSWORD": SecretStr(password),
-    }
-
-
 GITHUB = ProviderKind(
     name="github",
     title="GitHub",
-    option="--github-token-file",
+    variables=("GITHUB_TOKEN",),
+    filename="github-token",
     # GHCR accepts only classic tokens. A token's write:packages would reach the Sandbox as a
     # push-scoped registry token: GHCR's token endpoint is a GET, which read-only rules allow.
     wanted="a classic GitHub token with the repo and read:packages scopes, and not"
     " write:packages",
-    credentials=_github_credentials,
 )
 NEXUS = ProviderKind(
     name="nexus",
     title="Nexus",
-    option="--nexus-credentials-file",
+    # Both halves become placeholders: the proxy resolves every placeholder in a decoded
+    # Basic credential, so the Sandbox never sees the username either.
+    variables=("NEXUS_USERNAME", "NEXUS_PASSWORD"),
+    filename="nexus-credentials",
     wanted="your Nexus credentials as username:password",
-    credentials=_nexus_credentials,
 )
 PROVIDER_KINDS = (GITHUB, NEXUS)
-STDIN = Path("-")
 
 
 @dataclass(frozen=True)
@@ -83,40 +68,44 @@ class NewProvider:
     credentials: Mapping[str, SecretStr]
 
 
-def new_providers(
-    missing: Mapping[ProviderKind, str],
-    credential_files: Mapping[ProviderKind, Path | None],
-) -> tuple[NewProvider, ...]:
-    """Read the credential file of each missing provider, by name; - reads standard input."""
-    from_stdin = [
-        kind.option for kind in missing if credential_files.get(kind) == STDIN
-    ]
-    if len(from_stdin) > 1:
-        raise ZepDevError(
-            f"Only one of {' and '.join(from_stdin)} can read standard input"
-        )
-    return tuple(
-        NewProvider(kind, name, _read(kind, name, credential_files.get(kind)))
-        for kind, name in missing.items()
-    )
+def new_providers(missing: Mapping[ProviderKind, str]) -> tuple[NewProvider, ...]:
+    """Resolve all missing providers before creating any of them."""
+    providers = []
+    errors = []
+    for kind, name in missing.items():
+        try:
+            providers.append(NewProvider(kind, name, _read(kind)))
+        except ZepDevError as error:
+            errors.append(f"  {kind.title}: {error}")
+    if errors:
+        raise ZepDevError("Cannot create OpenShell providers:\n" + "\n".join(errors))
+    return tuple(providers)
 
 
-def _read(
-    kind: ProviderKind, name: str, credential_file: Path | None
-) -> dict[str, SecretStr]:
-    if credential_file is None:
-        raise ZepDevError(
-            f"The {kind.title} OpenShell provider {name} does not exist yet; pass"
-            f" {kind.option} with {kind.wanted}"
-        )
-    text = (
-        sys.stdin.read() if credential_file == STDIN else credential_file.read_text()
-    ).strip()
+def _read(kind: ProviderKind) -> dict[str, SecretStr]:
+    keys = kind.variables
+    if any(key in os.environ for key in keys):
+        missing = [key for key in keys if not os.environ.get(key, "").strip()]
+        if missing:
+            raise ZepDevError(f"Set {' and '.join(missing)} to a non-empty value")
+        return {key: SecretStr(os.environ[key]) for key in keys}
+
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config.is_absolute():
+        config = Path.home() / ".config"
+    path = config / "zep-dev" / "credentials" / kind.filename
     try:
-        if not text:
-            raise ValueError("is empty")
-        return kind.credentials(text)
-    except ValueError as error:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         raise ZepDevError(
-            f"The {kind.title} credential file {credential_file} {error}"
+            f"Set {' and '.join(keys)} or create {path} with {kind.wanted}"
         ) from None
+    except (OSError, UnicodeError):
+        raise ZepDevError(f"Cannot read credential file {path} as UTF-8") from None
+    if not text:
+        raise ZepDevError(f"Credential file {path} is empty")
+    # A token is one field. Split Nexus credentials only at the first colon.
+    values = text.split(":", len(keys) - 1)
+    if len(values) != len(keys) or not all(value.strip() for value in values):
+        raise ZepDevError(f"Credential file {path} must hold {kind.wanted}")
+    return {key: SecretStr(value) for key, value in zip(keys, values, strict=True)}

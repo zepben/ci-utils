@@ -126,8 +126,9 @@ Tests: `test_providers.py`, `test_openshell_gateway.py`,
 
 - After gateway startup, `lifecycle.preflight` resolves the image and requested
   repositories, refuses an existing Sandbox or duplicate Sandbox repository names
-  and reads credentials for missing providers only. At most one credential file
-  can be stdin.
+  and reads credentials for missing providers only. For each, use the Host environment
+  or, if none of its variables are set, the [conventional file](setup.md#github-and-nexus).
+  Report all missing or malformed inputs together before creating any provider.
 - Provider names are `zep-dev-<kind>-<profile hash>`. A profile change gives a
   new provider. Only creation of missing providers needs the profile catalogue.
   Import absent profiles after a successful listing. Pass secrets in the child

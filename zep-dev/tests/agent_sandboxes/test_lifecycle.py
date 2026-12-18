@@ -1,4 +1,3 @@
-import io
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -38,8 +37,6 @@ def ignore(message: str) -> None:
 
 def create(
     *link_paths: Path,
-    github_token_file: Path | None = None,
-    nexus_credentials_file: Path | None = None,
     name: SandboxName = HCS,
     enter: bool = False,
     progress: lifecycle.Progress = ignore,
@@ -49,7 +46,6 @@ def create(
         link_paths,
         vm_memory=VmMemory(gib=8),
         image="localhost/zep-dev-sandbox:1",
-        credential_files={GITHUB: github_token_file, NEXUS: nexus_credentials_file},
         enter=enter,
         progress=progress,
     )
@@ -83,14 +79,14 @@ def test_create_runs_its_steps_in_order(fake_openshell: FakeOpenShell) -> None:
 
 
 def test_create_reports_each_step(
-    fake_openshell: FakeOpenShell, tmp_path: Path
+    fake_openshell: FakeOpenShell, credentials_dir: Path
 ) -> None:
     fake_openshell.providers.add(GITHUB_PROVIDER)
-    nexus = tmp_path / "nexus"
+    nexus = credentials_dir / "nexus-credentials"
     nexus.write_text("will:secret\n")
     messages: list[str] = []
 
-    create(nexus_credentials_file=nexus, progress=messages.append)
+    create(progress=messages.append)
 
     assert messages == [
         "Creating Sandbox hcs",
@@ -123,32 +119,41 @@ def test_create_refuses_an_existing_sandbox_before_changing_anything(
     assert fake_openshell.operations() == ["gateway", "find"]
 
 
-@pytest.mark.parametrize(
-    ("present", "option"),
-    [
-        (NEXUS_PROVIDER, "--github-token-file"),
-        (GITHUB_PROVIDER, "--nexus-credentials-file"),
-    ],
-)
-def test_missing_provider_without_its_credential_file_is_refused_before_any_change(
-    fake_openshell: FakeOpenShell, present: str, option: str
+def test_create_reports_all_missing_credentials_before_creating_any_provider(
+    fake_openshell: FakeOpenShell,
 ) -> None:
-    fake_openshell.providers.add(present)
-
-    with pytest.raises(ZepDevError, match=option):
+    with pytest.raises(ZepDevError) as error:
         create()
 
+    message = str(error.value)
+    assert "GITHUB_TOKEN" in message and "github-token" in message
+    assert "NEXUS_USERNAME and NEXUS_PASSWORD" in message
+    assert "nexus-credentials" in message and "username:password" in message
+    assert fake_openshell.operations() == ["gateway", "find"]
+
+
+def test_create_does_not_provision_github_when_nexus_credentials_are_missing(
+    fake_openshell: FakeOpenShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secret")
+    with pytest.raises(ZepDevError, match="NEXUS_USERNAME") as error:
+        create()
+
+    assert "ghp_secret" not in str(error.value)
     assert fake_openshell.operations() == ["gateway", "find"]
 
 
 def test_missing_providers_are_created_from_their_credential_files_before_the_sandbox(
-    fake_openshell: FakeOpenShell, tmp_path: Path
+    fake_openshell: FakeOpenShell, credentials_dir: Path
 ) -> None:
-    token, nexus = tmp_path / "token", tmp_path / "nexus"
+    token, nexus = (
+        credentials_dir / "github-token",
+        credentials_dir / "nexus-credentials",
+    )
     token.write_text("ghp_secret\n")
     nexus.write_text("will:secret\n")
 
-    create(github_token_file=token, nexus_credentials_file=nexus)
+    create()
 
     assert fake_openshell.credentials == {
         GITHUB_PROVIDER: {"GITHUB_TOKEN": "ghp_secret"},
@@ -162,26 +167,16 @@ def test_missing_providers_are_created_from_their_credential_files_before_the_sa
     ]
 
 
-def test_only_one_credential_file_can_come_from_stdin(
-    fake_openshell: FakeOpenShell, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO("ghp_stdin\n"))
-
-    with pytest.raises(ZepDevError, match="can read standard input"):
-        create(github_token_file=Path("-"), nexus_credentials_file=Path("-"))
-
-    assert fake_openshell.operations() == ["gateway", "find"]
-
-
-def test_credential_files_are_not_read_when_the_providers_exist(
-    fake_openshell: FakeOpenShell, tmp_path: Path
+def test_existing_providers_ignore_incomplete_environment_and_invalid_files(
+    fake_openshell: FakeOpenShell,
+    monkeypatch: pytest.MonkeyPatch,
+    credentials_dir: Path,
 ) -> None:
     fake_openshell.providers |= OURS
+    monkeypatch.setenv("NEXUS_USERNAME", "user")
+    (credentials_dir / "github-token").write_text("")
 
-    create(
-        github_token_file=tmp_path / "never-written",
-        nexus_credentials_file=tmp_path / "never-written-either",
-    )
+    create()
 
     assert fake_openshell.credentials == {}
 

@@ -7,7 +7,6 @@ from tests.support.openshell import FakeOpenShell
 from zep_dev.agent_sandboxes import lifecycle
 from zep_dev.agent_sandboxes.cli import sandbox
 from zep_dev.agent_sandboxes.openshell import OpenShellSandbox
-from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.agent_sandboxes.spec import VmMemory
 
 
@@ -36,8 +35,8 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
         sandbox,
         [
             *("create", "hcs", "--link", "/a", "--link", "--enter"),
-            *("--vm-memory", "12Gi", "--github-token-file", "-"),
-            *("--nexus-credentials-file", "/n"),
+            "--vm-memory",
+            "12Gi",
         ],
     )
 
@@ -48,7 +47,6 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
             "paths": (Path("/a"), Path(".")),
             "vm_memory": VmMemory(gib=12),
             "image": "localhost/zep-dev-sandbox:1",
-            "credential_files": {GITHUB: Path("-"), NEXUS: Path("/n")},
             "enter": True,
         }
     ]

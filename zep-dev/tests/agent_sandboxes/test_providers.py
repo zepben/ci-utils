@@ -1,5 +1,4 @@
 import hashlib
-import io
 from pathlib import Path
 
 import pytest
@@ -11,12 +10,8 @@ from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.errors import ZepDevError
 
 
-def read(
-    kind: providers.ProviderKind, credential_file: Path | None
-) -> providers.NewProvider:
-    [provider] = providers.new_providers(
-        {kind: kind.profile()[0]}, {kind: credential_file}
-    )
+def read(kind: providers.ProviderKind) -> providers.NewProvider:
+    [provider] = providers.new_providers({kind: kind.profile()[0]})
     return provider
 
 
@@ -56,65 +51,76 @@ def test_github_provider_also_serves_ghcr_as_ci_does() -> None:
     assert "ghcr.io" in {endpoint["host"] for endpoint in profile["endpoints"]}
 
 
-def test_github_provider_is_created_from_the_token_file(tmp_path: Path) -> None:
-    token = tmp_path / "token"
+def test_github_token_file_uses_xdg_config_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = tmp_path / "zep-dev/credentials/github-token"
+    token.parent.mkdir(parents=True)
     token.write_text("ghp_secret\n")
 
-    provider = read(GITHUB, token)
+    provider = read(GITHUB)
 
     assert provider.name == GITHUB.profile()[0]
-    assert {k: v.get_secret_value() for k, v in provider.credentials.items()} == {
-        "GITHUB_TOKEN": "ghp_secret"
-    }
+    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "ghp_secret"
 
 
-def test_nexus_provider_holds_the_username_and_password_as_two_credentials(
-    tmp_path: Path,
+def test_environment_credentials_take_precedence_over_files(
+    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    credentials = tmp_path / "nexus"
-    credentials.write_text("will:pass:with:colons\n")
+    (credentials_dir / "github-token").write_text("file-token")
+    (credentials_dir / "nexus-credentials").write_text("invalid")
+    monkeypatch.setenv("GITHUB_TOKEN", "env-token")
+    monkeypatch.setenv("NEXUS_USERNAME", "user")
+    monkeypatch.setenv("NEXUS_PASSWORD", "pass:word")
 
-    provider = read(NEXUS, credentials)
-
-    assert {k: v.get_secret_value() for k, v in provider.credentials.items()} == {
-        "NEXUS_USERNAME": "will",
-        "NEXUS_PASSWORD": "pass:with:colons",
-    }
+    assert read(GITHUB).credentials["GITHUB_TOKEN"].get_secret_value() == "env-token"
+    nexus = read(NEXUS).credentials
+    assert nexus["NEXUS_USERNAME"].get_secret_value() == "user"
+    assert nexus["NEXUS_PASSWORD"].get_secret_value() == "pass:word"
 
 
-@pytest.mark.parametrize("text", ["will", "will:", ":pass"])
+@pytest.mark.parametrize(
+    ("provided", "missing"),
+    [("NEXUS_USERNAME", "NEXUS_PASSWORD"), ("NEXUS_PASSWORD", "NEXUS_USERNAME")],
+)
+def test_partial_nexus_environment_never_falls_back_to_file(
+    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch, provided: str, missing: str
+) -> None:
+    (credentials_dir / "nexus-credentials").write_text("user:password")
+    monkeypatch.setenv(provided, "secret")
+
+    with pytest.raises(ZepDevError, match=missing) as error:
+        read(NEXUS)
+    assert "secret" not in str(error.value)
+
+
+def test_blank_environment_token_is_an_error_even_with_a_token_file(
+    credentials_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (credentials_dir / "github-token").write_text("file-token")
+    monkeypatch.setenv("GITHUB_TOKEN", " ")
+    with pytest.raises(ZepDevError, match="GITHUB_TOKEN"):
+        read(GITHUB)
+
+
+def test_nexus_password_can_contain_colons(credentials_dir: Path) -> None:
+    (credentials_dir / "nexus-credentials").write_text("user:pass:with:colons\n")
+    credentials = read(NEXUS).credentials
+    assert credentials["NEXUS_USERNAME"].get_secret_value() == "user"
+    assert credentials["NEXUS_PASSWORD"].get_secret_value() == "pass:with:colons"
+
+
+@pytest.mark.parametrize("text", ["user", "user:", ":pass"])
 def test_nexus_credentials_without_username_and_password_are_refused(
-    tmp_path: Path, text: str
+    credentials_dir: Path, text: str
 ) -> None:
-    credentials = tmp_path / "nexus"
-    credentials.write_text(text)
-
-    with pytest.raises(
-        ZepDevError, match="Nexus credential file .* must hold username:password"
-    ):
-        read(NEXUS, credentials)
+    (credentials_dir / "nexus-credentials").write_text(text)
+    with pytest.raises(ZepDevError, match="username:password"):
+        read(NEXUS)
 
 
-def test_credential_file_is_read_from_stdin_for_dash(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO("ghp_stdin\n"))
-
-    provider = read(GITHUB, Path("-"))
-
-    assert provider.credentials["GITHUB_TOKEN"].get_secret_value() == "ghp_stdin"
-
-
-def test_missing_credential_file_names_the_option_and_what_it_must_hold() -> None:
-    with pytest.raises(
-        ZepDevError, match="--github-token-file with a classic GitHub token"
-    ):
-        read(GITHUB, None)
-
-
-def test_empty_credential_file_is_refused(tmp_path: Path) -> None:
-    empty = tmp_path / "empty"
-    empty.write_text("\n")
-
-    with pytest.raises(ZepDevError, match="Nexus credential file .* is empty"):
-        read(NEXUS, empty)
+def test_empty_credential_file_is_refused(credentials_dir: Path) -> None:
+    (credentials_dir / "github-token").write_text("\n")
+    with pytest.raises(ZepDevError, match="github-token is empty"):
+        read(GITHUB)

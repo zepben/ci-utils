@@ -169,6 +169,8 @@ User-visible promises that a change must not break:
   prints no partial JSON (tests: `test_discovery.py`).
 - `environment list` prints the sorted names of live zep-dev Kind clusters. It does
   not inspect operational directories, and a listed cluster may be partial.
+- Shell completion suggests Environment names from local operational directories
+  without querying Kind (`test_completion.py`).
 - Creation succeeding means required provisioning and readiness checks completed. It
   does not mean application tests ran or passed.
 

@@ -66,6 +66,7 @@ class NewProvider:
     kind: ProviderKind
     name: str
     credentials: Mapping[str, SecretStr]
+    source: str
 
 
 def new_providers(missing: Mapping[ProviderKind, str]) -> tuple[NewProvider, ...]:
@@ -74,7 +75,7 @@ def new_providers(missing: Mapping[ProviderKind, str]) -> tuple[NewProvider, ...
     errors = []
     for kind, name in missing.items():
         try:
-            providers.append(NewProvider(kind, name, _read(kind)))
+            providers.append(_read(kind, name))
         except ZepDevError as error:
             errors.append(f"  {kind.title}: {error}")
     if errors:
@@ -82,13 +83,14 @@ def new_providers(missing: Mapping[ProviderKind, str]) -> tuple[NewProvider, ...
     return tuple(providers)
 
 
-def _read(kind: ProviderKind) -> dict[str, SecretStr]:
+def _read(kind: ProviderKind, name: str) -> NewProvider:
     keys = kind.variables
     if any(key in os.environ for key in keys):
         missing = [key for key in keys if not os.environ.get(key, "").strip()]
         if missing:
             raise ZepDevError(f"Set {' and '.join(missing)} to a non-empty value")
-        return {key: SecretStr(os.environ[key]) for key in keys}
+        credentials = {key: SecretStr(os.environ[key]) for key in keys}
+        return NewProvider(kind, name, credentials, " and ".join(keys))
 
     config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     if not config.is_absolute():
@@ -108,4 +110,9 @@ def _read(kind: ProviderKind) -> dict[str, SecretStr]:
     values = text.split(":", len(keys) - 1)
     if len(values) != len(keys) or not all(value.strip() for value in values):
         raise ZepDevError(f"Credential file {path} must hold {kind.wanted}")
-    return {key: SecretStr(value) for key, value in zip(keys, values, strict=True)}
+    credentials = {
+        key: SecretStr(value) for key, value in zip(keys, values, strict=True)
+    }
+    home = Path.home()
+    source = f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+    return NewProvider(kind, name, credentials, source)

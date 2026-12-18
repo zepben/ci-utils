@@ -42,6 +42,21 @@ uv tool install 'zep-dev @ git+https://github.com/zepben/ci-utils.git@main#subdi
 A Sandbox gives an Agent independent Git repositories and a VM for Podman and Kind.
 See [setup, Git workflow and cleanup](docs/agent_sandboxes/usage.md) before the first run.
 
+## Shell completion
+
+For Bash, generate the completion script once:
+
+```bash
+_ZEP_DEV_COMPLETE=bash_source zep-dev > ~/.zep-dev-complete.bash
+```
+
+Add `source ~/.zep-dev-complete.bash` to `~/.bashrc` and start a new shell.
+For other shells, see [Click's setup instructions](https://click.palletsprojects.com/en/stable/shell-completion/#enabling-completion).
+
+Try `zep-dev sandbox shell hc<Tab>` or `zep-dev images list --environment <Tab>`.
+Completion suggests names from local operational directories without contacting
+OpenShell or Kind. The names can differ from `sandbox list` and `environment list`.
+
 ## Development
 
 | Area | Contracts and structure | Terms |

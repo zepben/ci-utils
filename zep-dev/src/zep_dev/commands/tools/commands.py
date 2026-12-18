@@ -1,10 +1,9 @@
 import logging
 import platform
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from importlib.resources import as_file, files
 
 import click
@@ -14,8 +13,7 @@ from zep_dev.infrastructure.tool_installation import install_tools
 from zep_dev.infrastructure.tools import (
     TOOLS,
     get_bin_dir,
-    get_hash_dir,
-    get_tools_dir,
+    get_record_dir,
 )
 
 LOG = logging.getLogger(__name__)
@@ -57,7 +55,7 @@ def install_python_requirements() -> None:
 def install_binary_tools() -> None:
     bin_dir = get_bin_dir()
     LOG.info(f"Installing tools to: {bin_dir}")
-    install_tools(TOOLS, bin_dir, get_hash_dir(), click_progress)
+    install_tools(TOOLS, bin_dir, get_record_dir(), click_progress)
     LOG.info(f"Installed {len(TOOLS)} tool(s) to {bin_dir.resolve()}")
     LOG.info(f"export PATH={bin_dir.resolve()}:$PATH")
 
@@ -78,15 +76,3 @@ def install() -> None:
     install_binary_tools()
     install_helm_unit_tests()
     install_python_requirements()
-
-
-@click.command("uninstall")
-@click.option("--no-prompt", is_flag=True, help="Do the thing without asking")
-def uninstall(no_prompt: bool) -> None:
-    tools_dir = get_tools_dir()
-    if no_prompt or click.confirm(
-        f"Are you sure you want to nuke: {tools_dir}?", abort=True
-    ):
-        with suppress(FileNotFoundError):
-            shutil.rmtree(tools_dir)
-            LOG.info(f"Removed {tools_dir}")

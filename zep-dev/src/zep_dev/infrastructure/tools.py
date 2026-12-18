@@ -1,7 +1,7 @@
 """Managed-tool definitions, installation identity, paths and executable resolution."""
 
+import json
 import os
-import sys
 from contextlib import suppress
 from enum import StrEnum
 from pathlib import Path
@@ -10,6 +10,7 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from zep_dev.errors import ZepDevError
+from zep_dev.infrastructure.xdg import cache_home
 
 
 class ArchiveFormat(StrEnum):
@@ -34,16 +35,16 @@ class RequiredTool(BaseModel):
             raise ValueError("archive_member and archive_format must be set together")
         return self
 
-    def to_hash(self) -> str:
-        return f"{self.name}-{self.version}-{self.url}-{self.sha256}"
+    def _record(self) -> str:
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True)
 
-    def exists(self, hash_dir: Path) -> bool:
+    def is_recorded(self, record_dir: Path) -> bool:
         with suppress(OSError):
-            return (hash_dir / self.name).read_text() == self.to_hash()
+            return (record_dir / self.name).read_text() == self._record()
         return False
 
-    def write_hash(self, hash_dir: Path) -> None:
-        (hash_dir / self.name).write_text(self.to_hash())
+    def write_record(self, record_dir: Path) -> None:
+        (record_dir / self.name).write_text(self._record())
 
 
 TOOLS: list[RequiredTool] = [
@@ -135,28 +136,21 @@ TOOLS: list[RequiredTool] = [
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 
 
-def get_repo_name() -> str:
-    if sys.prefix == sys.base_prefix:
-        raise ZepDevError("zep-dev must be run from an application virtualenv")
-    return Path(sys.prefix).resolve().parent.name
-
-
 def get_tools_dir() -> Path:
-    repo_name = get_repo_name()
-    return Path.home() / ".local" / "share" / repo_name
+    return cache_home() / "zep-dev" / "tools"
 
 
 def get_bin_dir() -> Path:
     return get_tools_dir() / "bin"
 
 
-def get_hash_dir() -> Path:
-    return get_tools_dir() / "hash"
+def get_record_dir() -> Path:
+    return get_tools_dir() / "records"
 
 
 def resolve(name: str) -> None:
     """
-    Ensure we have our required tools present.
+    Ensure our required tools are present and are the versions this zep-dev pins.
     We inject the bin dir in PATH earlier in execution, but
     this acts as a runtime safeguard and prevents accidentally
     adding another tool that is not covered.
@@ -167,3 +161,8 @@ def resolve(name: str) -> None:
     path = get_bin_dir() / tool.name
     if not path.is_file() or not os.access(path, os.X_OK):
         raise ZepDevError(f"{name} not installed at {path}; run: zep-dev tools install")
+    if not tool.is_recorded(record_dir=get_record_dir()):
+        raise ZepDevError(
+            f"{path} is not the {name} {tool.version} this zep-dev pins;"
+            " run: zep-dev tools install"
+        )

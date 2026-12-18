@@ -2,13 +2,14 @@
 
 import hashlib
 import logging
+import os
 import shutil
 import tarfile
 import zipfile
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkstemp
 from typing import assert_never
 
 import requests
@@ -140,25 +141,38 @@ def install_binary_tool(
 ) -> Path:
     url = tool.url.format(version=tool.version)
     dest = tools_dir / tool.name
-    if tool.archive_member is None:
-        download(
-            url, dest, expected_sha256=tool.sha256, label=tool.name, progress=progress
-        )
-    else:
-        member = tool.archive_member.format(version=tool.version)
-        with TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            archive = work / "archive"
+    # Stage in the same directory and rename over the binary: writing into a running
+    # binary fails with "Text file busy", an interrupted write would leave a partial
+    # binary on PATH, and os.replace cannot rename across filesystems.
+    fd, name = mkstemp(dir=tools_dir, prefix=f".{tool.name}.")
+    os.close(fd)
+    staged = Path(name)
+    try:
+        if tool.archive_member is None:
             download(
                 url,
-                archive,
+                staged,
                 expected_sha256=tool.sha256,
                 label=tool.name,
                 progress=progress,
             )
-            extract_archive_member(archive, member, dest, tool.archive_format)
-
-    dest.chmod(0o755)
+        else:
+            member = tool.archive_member.format(version=tool.version)
+            with TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                archive = work / "archive"
+                download(
+                    url,
+                    archive,
+                    expected_sha256=tool.sha256,
+                    label=tool.name,
+                    progress=progress,
+                )
+                extract_archive_member(archive, member, staged, tool.archive_format)
+        staged.chmod(0o755)
+        os.replace(staged, dest)
+    finally:
+        staged.unlink(missing_ok=True)
     LOG.info("Installed %s %s -> %s", tool.name, tool.version, dest)
     return dest
 
@@ -166,15 +180,18 @@ def install_binary_tool(
 def install_tools(
     tools: Iterable[RequiredTool],
     bin_dir: Path,
-    hash_dir: Path,
+    record_dir: Path,
     progress: Progress = no_progress,
 ) -> None:
-    """Install each tool unless `hash_dir` records this exact tool: name, version, URL and checksum."""
+    """Install each tool unless `record_dir` holds its record, which covers every field of its definition."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    hash_dir.mkdir(parents=True, exist_ok=True)
+    record_dir.mkdir(parents=True, exist_ok=True)
     for tool in tools:
-        if tool.exists(hash_dir=hash_dir):
+        if tool.is_recorded(record_dir=record_dir):
             LOG.info(f"Skipping already installed tool: {tool.name}")
         else:
+            # Without a record no zep-dev accepts the tool, so an install interrupted
+            # after the replace cannot pass off the new binary as the old one.
+            (record_dir / tool.name).unlink(missing_ok=True)
             install_binary_tool(tool, bin_dir, progress)
-            tool.write_hash(hash_dir=hash_dir)
+            tool.write_record(record_dir=record_dir)

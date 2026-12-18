@@ -41,10 +41,10 @@ from zep_dev.development_environments.local_charts import (
     resolve_local_chart,
 )
 from zep_dev.development_environments.registry_config import RegistryConfig
-from zep_dev.development_environments.target import cache_home
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.github_api import GitHubAPI
 from zep_dev.infrastructure.registry import resolve_registry_config
+from zep_dev.infrastructure.xdg import cache_home
 
 _POLL_INTERVAL = 30
 _PROGRESS_INTERVAL = 5 * 60

@@ -16,7 +16,6 @@ from zep_dev.development_environments.kubernetes import ServiceAddress
 from zep_dev.development_environments.services import CnpgService, DatabaseService
 from zep_dev.development_environments.target import (
     ExecutionTarget,
-    cache_home,
     kubernetes_name,
 )
 from zep_dev.development_environments.templates import (
@@ -25,6 +24,7 @@ from zep_dev.development_environments.templates import (
 )
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import execute
+from zep_dev.infrastructure.xdg import cache_home
 
 
 class DatabaseConnection(TypedDict):

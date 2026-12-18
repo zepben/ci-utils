@@ -1,6 +1,8 @@
 import hashlib
 import io
 import os
+import shutil
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
@@ -15,6 +17,10 @@ from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure import tool_installation as install_module
 from zep_dev.infrastructure.tool_installation import download, install_binary_tool
 from zep_dev.infrastructure.tools import ArchiveFormat, RequiredTool
+
+UNARCHIVED_TOOL = RequiredTool(
+    name="tool", version="2", url="https://example.org/{version}", sha256="0" * 64
+)
 
 
 @pytest.fixture
@@ -148,9 +154,9 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
     installed = RequiredTool(
         name="tool", version="1", url="https://example.org/{version}", sha256="0" * 64
     )
-    hashes = tmp_path / "hashes"
-    hashes.mkdir()
-    installed.write_hash(hashes)
+    records = tmp_path / "records"
+    records.mkdir()
+    installed.write_record(records)
     selected = installed.model_copy(
         update={}
         if change is None
@@ -159,7 +165,7 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
     install = Mock()
     monkeypatch.setattr(install_module, "install_binary_tool", install)
 
-    install_module.install_tools([selected], tmp_path / "bin", hashes)
+    install_module.install_tools([selected], tmp_path / "bin", records)
 
     if change is None:
         install.assert_not_called()
@@ -167,4 +173,67 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
         install.assert_called_once_with(
             selected, tmp_path / "bin", install_module.no_progress
         )
-    assert selected.exists(hashes)
+    assert selected.is_recorded(records)
+
+
+def test_interrupted_install_leaves_the_previous_binary_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tool").write_bytes(b"previous")
+
+    def write_then_fail(url: str, dest: Path, **kwargs: object) -> None:
+        dest.write_bytes(b"partial")
+        raise RequestException("fail")
+
+    monkeypatch.setattr(install_module, "download", write_then_fail)
+    with pytest.raises(RequestException):
+        install_binary_tool(UNARCHIVED_TOOL, bin_dir)
+
+    assert [p.name for p in bin_dir.iterdir()] == ["tool"]
+    assert (bin_dir / "tool").read_bytes() == b"previous"
+
+
+def test_install_replaces_a_running_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sleep = shutil.which("sleep")
+    assert sleep is not None
+    shutil.copy(sleep, bin_dir / "tool")
+
+    def write(url: str, dest: Path, **kwargs: object) -> None:
+        dest.write_bytes(b"replacement")
+
+    monkeypatch.setattr(install_module, "download", write)
+    running = subprocess.Popen([bin_dir / "tool", "30"])
+    try:
+        # Writing into a running executable fails on Linux with "Text file busy".
+        install_binary_tool(UNARCHIVED_TOOL, bin_dir)
+    finally:
+        running.kill()
+        running.wait()
+
+    assert (bin_dir / "tool").read_bytes() == b"replacement"
+    assert os.access(bin_dir / "tool", os.X_OK)
+
+
+def test_failed_install_removes_the_previous_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = tmp_path / "records"
+    records.mkdir()
+    previous = UNARCHIVED_TOOL.model_copy(update={"version": "1"})
+    previous.write_record(records)
+    monkeypatch.setattr(
+        install_module,
+        "install_binary_tool",
+        Mock(side_effect=RequestException("fail")),
+    )
+
+    with pytest.raises(RequestException):
+        install_module.install_tools([UNARCHIVED_TOOL], tmp_path / "bin", records)
+
+    assert not (records / "tool").exists()

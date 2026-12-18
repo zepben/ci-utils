@@ -1,6 +1,6 @@
 # Agent Sandboxes
 
-[One-time setup](setup.md). Each Sandbox has its own Git copies and Podman VM for builds and Kind.
+[One-time setup](setup.md). Each Sandbox has independent Git repositories and a private Podman VM for builds and Kind.
 
 ```sh
 # dev-env, on branch auth-check
@@ -33,15 +33,15 @@ git merge --ff-only hcs-auth/auth-check
 zep-dev sandbox shell hcs-auth
 ```
 
-Run it from a linked repo to enter its copy. To send new host commits, use `git push hcs-auth auth-check`. The Agent integrates `host/auth-check`. **Omitting the branch pushes all local branches.**
+Run it from a linked Host repository to enter the corresponding Sandbox repository. To send new commits from the Host, use `git push hcs-auth auth-check`. The Agent integrates `host/auth-check`. **Omitting the branch pushes all local branches.**
 
 ## Cleanup
 
 Stop writers first. From dev-env:
 
-- `zep-dev sandbox unlink hcs-auth ../energy-workbench-server` removes just that copy.
+- `zep-dev sandbox unlink hcs-auth ../energy-workbench-server` removes only the energy-workbench-server repository from the Sandbox.
 - `zep-dev sandbox destroy hcs-auth` deletes the Sandbox and VM.
 
-Both fetch all local branches first. Dirty copies, detached HEADs, stashes or failed fetches block removal. Ignored files are lost. The host remote stays.
+Both commands fetch all local branches from the Sandbox repositories being removed. Uncommitted changes, detached HEADs, stashes or failed fetches block removal. Ignored files are lost. The remote stays on the Host.
 
-**`--discard` skips recovery without prompting.**
+**`--discard` deletes without checking for unfinished work or fetching. There is no prompt.** Work held only in the deleted repositories is lost. `unlink` still requires each selected repository to be linked.

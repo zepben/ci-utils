@@ -10,7 +10,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 SandboxName = NewType("SandboxName", str)
 SandboxPath = NewType("SandboxPath", PurePosixPath)
-"""A path inside a Sandbox. It has no filesystem methods, so the host cannot open it."""
+"""A path inside a Sandbox. It has no filesystem methods, so the Host cannot open it."""
 
 # OpenShell v0.1.12's rule for sandbox names (openshell-server/src/grpc/validation.rs:241):
 # a DNS-1123 label of at most 19 characters, so that three names and two "--" fit
@@ -78,7 +78,7 @@ REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
 
 @dataclass(frozen=True)
 class SandboxHostPaths:
-    """A Sandbox's operational directory on the host, and the files zep-dev keeps there."""
+    """A Sandbox's operational directory on the Host, and the files zep-dev keeps there."""
 
     directory: Path
 

@@ -11,6 +11,7 @@ trust=${ZEP_DEV_TRUST_DIR:?}                      # shared into the VM, and moun
 store_password=changeit                           # the trust store holds only public certificates; keytool needs one
 java_trust="-Djavax.net.ssl.trustStore=$trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=$store_password"
 log()    { echo "$(date -Is) vm-keeper $*"; }
+# Replace atomically so readers never see a partial startup result.
 status() { echo "$1" > "$state/vm.status.new" && mv -f "$state/vm.status.new" "$state/vm.status"; }
 
 # Wait in the background so the TERM trap can run; a shell replaced by `exec sleep` runs no traps.
@@ -143,7 +144,7 @@ refresh_trust || fail "copying the proxy CA"
 write_credential_files || fail "writing the credential files"
 if ! podman machine inspect "$machine" >/dev/null 2>&1; then
   log "initialising the VM from the baked disk"
-  # Shared before any repository is linked, so the VM sees copies linked later.
+  # Shared before any repository is linked, so the VM sees Sandbox repositories linked later.
   mkdir -p "$HOME/git" || fail "creating ~/git"
   set -- --volume "$HOME/git:$HOME/git" --volume "$HOME/.config/containers:$HOME/.config/containers"
   # Without SSL_CERT_FILE: podman machine init copies the file it names, OpenShell's 220 KB CA bundle, into the VM's
@@ -157,6 +158,7 @@ configure_vm || fail "configuring the VM's trust"
 bound_writeback
 boot_time
 log "starting Kind nodes"
+# Piping directly to xargs would hide a failed podman ps.
 nodes=$(podman ps -aq --filter label=io.x-k8s.kind.cluster) || fail "listing Kind nodes"
 if [ -n "$nodes" ]; then
   printf '%s\n' "$nodes" | xargs podman start || fail "starting Kind nodes"

@@ -26,5 +26,6 @@ python3-pip
 java-17-amazon-corretto-devel
 rg
 git-absorb
+gh
 time
 @development-tools

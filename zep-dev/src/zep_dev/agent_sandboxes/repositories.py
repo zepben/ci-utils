@@ -71,17 +71,21 @@ class HostRepository:
     origin: str | None
 
 
+def _ssh_prefix(paths: SandboxHostPaths) -> list[str]:
+    return ["ssh", "-F", str(paths.ssh_config), *SSH_OPTIONS]
+
+
 def ssh_command(
     paths: SandboxHostPaths, alias: str, script: str, *args: str
 ) -> list[str]:
     # ssh joins its remaining arguments with spaces, so the remote command is one quoted string.
     remote = shlex.join(["sh", "-c", script, "sh", *args])
-    return ["ssh", "-F", str(paths.ssh_config), *SSH_OPTIONS, alias, remote]
+    return [*_ssh_prefix(paths), alias, remote]
 
 
 def ssh_environment(paths: SandboxHostPaths) -> dict[str, str]:
     """For zep-dev's own git push and fetch: never the Developer's ~/.ssh/config."""
-    command = shlex.join(["ssh", "-F", str(paths.ssh_config), *SSH_OPTIONS])
+    command = shlex.join(_ssh_prefix(paths))
     return os.environ | {"GIT_SSH_COMMAND": command}
 
 
@@ -136,22 +140,10 @@ def include_hint(home: Path, paths: SandboxHostPaths) -> str | None:
     )
 
 
-def _git(*args: str) -> CommandResult:
+def _git(
+    *args: str, env: dict[str, str] | None = None, capture: bool = True
+) -> CommandResult:
     return execute(
-        "git",
-        *args,
-        capture_stdout=True,
-        capture_stderr=True,
-        skip_resolve=True,
-        check=False,
-    )
-
-
-def _host_git(
-    what: str, *args: str, env: dict[str, str] | None = None, capture: bool = True
-) -> None:
-    """A Host Git command that must succeed; uncaptured, its output and progress go to stderr."""
-    result = execute(
         "git",
         *args,
         capture_stdout=capture,
@@ -160,6 +152,13 @@ def _host_git(
         check=False,
         env=env,
     )
+
+
+def _host_git(
+    what: str, *args: str, env: dict[str, str] | None = None, capture: bool = True
+) -> None:
+    """A Host Git command that must succeed; uncaptured, its output and progress go to stderr."""
+    result = _git(*args, env=env, capture=capture)
     if result.returncode != 0:
         detail = result.stderr.strip() if capture else ""
         raise ZepDevError(

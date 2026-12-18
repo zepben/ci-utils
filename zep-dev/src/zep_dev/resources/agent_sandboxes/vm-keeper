@@ -73,11 +73,11 @@ write_credential_files() {   # rewritten at every start, so a rotated provider's
 cafile=$trust/ca-bundle.pem
 EOF
   # As CI's, plus the mirror. The super-pom's distributionManagement reads releases.url and snapshots.url.
-  # evolve-super-pom up to 0.57.1 declares the JCenter plugin repository, read-only since 2021, whose every path now
+  # Older releases of evolve-super-pom declare the JCenter plugin repository, read-only since 2021, whose every path now
   # redirects to Maven Central. Outside the policy, each lookup there is a denied connect, about 2,000 per Maven
   # phase, and each leaves OpenShell's network broker a socket it retains (outstanding/001); the mirror sends
   # them to Central.
-  # TODO: remove the jcentre thing when https://github.com/zepben/ewb-super-pom/pull/85 is merged
+  # TODO: remove the mirror when all consumers use a release containing https://github.com/zepben/ewb-super-pom/pull/85
   # The repositories name the URL, not ${repos.url}: settings.xml resolves only system properties and environment
   # variables, and Maven fetches a parent POM from these repositories before any profile property applies.
   repos_url=https://nexus.z.zepben.cloud/repository/zepben-maven/
@@ -133,7 +133,7 @@ EOF
 
 start_vm() {                                      # a start hung once in about nine restarts (S0.1); retry once
   timeout 120 podman machine start "$machine" && return 0
-  log "start did not finish in 120 s; killing the VM and retrying"
+  log "podman machine start failed (exit $?); killing the VM and retrying"
   kill_vm
   timeout 120 podman machine start "$machine"
 }

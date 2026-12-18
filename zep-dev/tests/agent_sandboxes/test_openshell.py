@@ -162,8 +162,27 @@ def test_a_failed_profile_lookup_is_not_an_empty_catalogue(
     fake_execute(openshell).on(
         *GATEWAY.command("provider", "profile", "list"), returncode=1
     )
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(ZepDevError, match=r"OpenShell failed \(exit 1\)"):
         openshell.profile_ids(GATEWAY)
+
+
+def test_failed_create_reports_only_openshells_diagnostic_but_keeps_the_command_for_verbose_mode(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    fake_execute(openshell).on(
+        *GATEWAY.command("sandbox", "create"),
+        returncode=1,
+        stderr="Sandbox hcs already exists.\n",
+    )
+    with pytest.raises(ZepDevError) as failure:
+        openshell.create_sandbox(
+            GATEWAY, SPEC, policy=Path("policy.yaml"), providers=[], cpus=2
+        )
+
+    assert str(failure.value) == "Sandbox hcs already exists."
+    cause = failure.value.__cause__
+    assert isinstance(cause, subprocess.CalledProcessError)
+    assert resource("vm-keeper").read_text() in cause.cmd
 
 
 def test_openshell_tools_are_pinned_to_one_release() -> None:

@@ -17,7 +17,6 @@ from zep_dev.agent_sandboxes.providers import ProviderKind
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure import tool_installation
-from zep_dev.infrastructure.execution import execute
 
 LOG = logging.getLogger(__name__)
 
@@ -133,7 +132,7 @@ def _prepare(paths: GatewayPaths) -> None:
         # Sandboxes reach the OpenShell gateway as host.openshell.internal. Run in the
         # gateway's environment: generate-certs also registers a CLI gateway named
         # "openshell" in $XDG_CONFIG_HOME.
-        execute(
+        openshell.run_quiet(
             str(paths.bin_dir / "openshell-gateway"),
             "generate-certs",
             "--output-dir",
@@ -141,9 +140,6 @@ def _prepare(paths: GatewayPaths) -> None:
             "--server-san",
             "host.openshell.internal",
             env=gateway_environment(paths, os.environ),
-            capture_stdout=True,
-            capture_stderr=True,
-            skip_resolve=True,
         )
     # Written on every start, so a changed gateway.toml applies when the gateway next starts.
     paths.config.write_text(resource("gateway.toml").read_text())
@@ -162,7 +158,7 @@ def _register(paths: GatewayPaths) -> None:
         ("client/tls.key", "tls.key"),
     ):
         write_private_file(mtls / target, (paths.tls_dir / source).read_bytes())
-    execute(
+    openshell.run_quiet(
         str(paths.bin_dir / "openshell"),
         "gateway",
         "add",
@@ -170,9 +166,6 @@ def _register(paths: GatewayPaths) -> None:
         "--local",
         "--name",
         NAME,
-        capture_stdout=True,
-        capture_stderr=True,
-        skip_resolve=True,
     )
 
 
@@ -206,13 +199,13 @@ def _start(paths: GatewayPaths) -> None:
 def _check_version(gateway: Gateway, paths: GatewayPaths) -> None:
     try:
         running = openshell.status(gateway).version
-    except subprocess.CalledProcessError as error:
+    except ZepDevError as error:
         # Not proven: the usual cause is a gateway whose certificates are another HOME's.
         raise ZepDevError(
             f"Something answers on {ENDPOINT}, but zep-dev cannot talk to it with this"
             " HOME's certificates: probably an OpenShell gateway started from another"
             f" HOME holds port {PORT} (see `ss -ltnp 'sport = :{PORT}'`)."
-            f" OpenShell said:\n{(error.stderr or '').strip()}"
+            f" OpenShell said:\n{error}"
         ) from error
     if running != openshell.VERSION:
         raise ZepDevError(

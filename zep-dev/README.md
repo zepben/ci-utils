@@ -40,7 +40,7 @@ uv tool install 'zep-dev @ git+https://github.com/zepben/ci-utils.git@main#subdi
 ## Agent Sandboxes
 
 A Sandbox gives an Agent independent Git repositories and a VM for Podman and Kind.
-See [setup, Git workflow and recovery](docs/agent_sandboxes/usage.md) before the first run.
+See [setup, Git workflow and cleanup](docs/agent_sandboxes/usage.md) before the first run.
 
 ## Development
 

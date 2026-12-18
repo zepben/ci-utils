@@ -263,7 +263,7 @@ def test_link_refuses_a_repository_it_cannot_link_and_changes_nothing(
     assert repositories.linked(operational_paths) == links_before
 
 
-def test_a_sandbox_repository_name_outside_letters_digits_dot_underscore_and_hyphen_is_refused(
+def test_link_refuses_a_sandbox_repository_name_containing_spaces(
     isolated_home: Path,
 ) -> None:
     repository = init_repository(isolated_home / "git" / "my hcs")
@@ -295,7 +295,8 @@ def test_link_rerun_after_a_partial_failure_finishes_it(
 
     replace(monkeypatch, RUN_IN_SANDBOX)(checkout_fails)
     with pytest.raises(
-        ZepDevError, match="checking out will-auth in the Sandbox failed"
+        ZepDevError,
+        match="Sandbox repository hosting-capacity-service: checking out will-auth failed",
     ):
         link(operational_paths, host_repository)
     assert repositories.linked(operational_paths) == []
@@ -356,7 +357,8 @@ def test_unfinished_or_unreadable_work_blocks_removal_without_creating_a_commit(
             in_sandbox(sandbox_home, "stash")
     before = refs(tree)
     with pytest.raises(
-        ZepDevError, match="checking for unfinished work in the Sandbox failed"
+        ZepDevError,
+        match="Sandbox repository hosting-capacity-service: checking for unfinished work failed",
     ):
         repositories.check_before_removal(
             operational_paths, SANDBOX, repository.common_dir

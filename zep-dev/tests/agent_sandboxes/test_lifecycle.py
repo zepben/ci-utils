@@ -308,7 +308,7 @@ def test_create_checks_the_repositories_before_creating_the_sandbox(
     assert "create" not in fake_openshell.operations()
 
 
-def test_create_refuses_duplicate_sandbox_repository_names(
+def test_create_refuses_the_same_host_repository_twice(
     fake_openshell: FakeOpenShell, host_repository: Path
 ) -> None:
     fake_openshell.providers |= OURS
@@ -497,9 +497,7 @@ def test_destroy_requires_explicit_discard_when_links_are_unknown(
     fake_openshell.report_output = SandboxReport(
         fake_openshell.created[SANDBOX].spec.environment(), VmReady(), []
     )
-    assert "unknown (missing list of linked repositories)" in lifecycle.describe(
-        SANDBOX
-    )
+    assert "unknown (missing repositories file)" in lifecycle.describe(SANDBOX)
     with pytest.raises(ZepDevError, match="Cannot read linked repositories"):
         lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
     assert SANDBOX in fake_openshell.sandboxes
@@ -548,7 +546,7 @@ def test_all_selected_repositories_are_checked_before_any_fetch(
     assert len(repositories.linked(sandbox_host_paths(os.environ, SANDBOX))) == 2
 
 
-def test_unlink_discard_still_checks_links_and_only_removes_selected_sandbox_repositories(
+def test_unlink_discard_requires_links_and_removes_only_the_selection(
     linked: Path, other: Path, sandbox_home: Path
 ) -> None:
     tree = sandbox_repository_for(sandbox_home, linked)
@@ -576,7 +574,7 @@ def test_link_refuses_a_sandbox_that_is_not_ready(
         lifecycle.link(SANDBOX, [host_repository], ignore)
 
 
-def test_unlink_then_link_moves_a_repository_out_of_and_back_into_the_sandbox(
+def test_a_host_repository_can_be_linked_again_after_unlink(
     fake_openshell: FakeOpenShell, sandbox_home: Path, linked: Path
 ) -> None:
     lifecycle.unlink(SANDBOX, [linked], ignore)
@@ -603,7 +601,7 @@ def test_describe_shows_both_repository_paths_for_each_link(
     [(True, "/home/dev/git/hosting-capacity-service"), (False, "/home/dev")],
     ids=["linked-repository", "elsewhere"],
 )
-def test_shell_starts_in_the_corresponding_sandbox_repository_if_linked_otherwise_in_home(
+def test_shell_starts_in_the_linked_sandbox_repository_or_home(
     fake_openshell: FakeOpenShell,
     linked: Path,
     tmp_path: Path,

@@ -114,7 +114,8 @@ def create_command(
 
 @sandbox.command(
     "link",
-    help="Create Sandbox repositories from the checked-out branches and tags, not working-tree changes."
+    help="Create Sandbox repositories from the checked-out branches and tags,"
+    " not working-tree changes."
     " Default: the repository containing the current directory",
 )
 @name_argument
@@ -125,7 +126,8 @@ def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
 
 @sandbox.command(
     "unlink",
-    help="Fetch all local branches, then delete the selected Sandbox repositories. Each needs a clean working tree,"
+    help="Fetch all local branches, then delete the selected Sandbox repositories."
+    " Each needs a clean working tree,"
     " a checked-out branch and no stashes. Default: the repository containing the current"
     " directory",
 )
@@ -134,7 +136,8 @@ def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
 @click.option(
     "--discard",
     is_flag=True,
-    help="Skip checks for unfinished work and delete the selected Sandbox repositories without fetching. Work only in them is lost.",
+    help="Skip checks for unfinished work and delete without fetching."
+    " Work held only in the selected Sandbox repositories is lost.",
 )
 def unlink_command(
     name: SandboxName, repository_paths: tuple[Path, ...], discard: bool
@@ -156,7 +159,8 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="Open a login shell in the corresponding Sandbox repository if linked, otherwise in HOME",
+    help="If the current Host repository is linked, open a login shell in its"
+    " Sandbox repository. Otherwise start in HOME.",
 )
 @name_argument
 def shell_command(name: SandboxName) -> None:
@@ -182,14 +186,16 @@ def denials_command(name: SandboxName, follow: bool) -> None:
 
 @sandbox.command(
     "destroy",
-    help="Fetch all local branches from every linked repository, then delete the Sandbox and its VM."
-    " Each Sandbox repository needs a clean working tree, a checked-out branch and no stashes.",
+    help="Fetch all local branches from every linked repository, then delete the"
+    " Sandbox and its VM. Each Sandbox repository needs a clean working tree,"
+    " a checked-out branch and no stashes.",
 )
 @name_argument
 @click.option(
     "--discard",
     is_flag=True,
-    help="Skip checks for unfinished work and delete without fetching. Work only in the Sandbox is lost.",
+    help="Skip checks for unfinished work and delete without fetching."
+    " Work held only in the Sandbox is lost.",
 )
 def destroy_command(name: SandboxName, discard: bool) -> None:
     lifecycle.destroy(name, discard=discard, progress=_progress)

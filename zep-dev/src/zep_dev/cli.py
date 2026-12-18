@@ -1,5 +1,6 @@
 import logging
 import os
+import sysconfig
 from subprocess import CalledProcessError
 from typing import override
 
@@ -62,9 +63,9 @@ def add_bin_dir_to_path() -> None:
     # We need to add our bin dir at the start of path to be sure
     # we always resolve our installed tools and not whatever is
     # in the user's env.
-    bin_dir = str(get_bin_dir().resolve())
-    path = os.environ.get("PATH", "")
-    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{path}"
+    # Then our environment's scripts directory, where ct finds yamale and yamllint.
+    entries = [str(get_bin_dir().resolve()), sysconfig.get_path("scripts")]
+    os.environ["PATH"] = os.pathsep.join([*entries, os.environ.get("PATH", "")])
 
 
 def configure_helm_registry() -> None:

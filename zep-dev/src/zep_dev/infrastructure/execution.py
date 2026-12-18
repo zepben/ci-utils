@@ -1,11 +1,11 @@
-"""Execute commands with managed-tool validation and explicit process inputs."""
+"""Execute commands, installing and validating the managed tools they run, with explicit process inputs."""
 
 import logging
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from zep_dev.infrastructure.tools import resolve
+from zep_dev.infrastructure.tool_installation import resolve
 
 LOG = logging.getLogger(__name__)
 

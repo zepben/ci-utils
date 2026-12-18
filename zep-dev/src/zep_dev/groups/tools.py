@@ -1,6 +1,6 @@
 import click
 
-from zep_dev.commands.tools.commands import install, path, uninstall
+from zep_dev.commands.tools.commands import install, path
 
 
 @click.group("tools", help="Manage k8s tooling")
@@ -10,4 +10,3 @@ def tools() -> None:
 
 tools.add_command(install)
 tools.add_command(path)
-tools.add_command(uninstall)

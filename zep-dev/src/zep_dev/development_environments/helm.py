@@ -27,7 +27,7 @@ from zep_dev.development_environments.target import (
     kubernetes_environment,
 )
 from zep_dev.infrastructure.execution import CommandResult, execute
-from zep_dev.infrastructure.tools import resolve
+from zep_dev.infrastructure.tool_installation import resolve
 
 _HELM_TERMINATION_GRACE_SECONDS = 2.0
 

@@ -11,7 +11,7 @@ trust=${ZEP_DEV_TRUST_DIR:?}                      # shared into the VM, and moun
 store_password=changeit                           # the trust store holds only public certificates; keytool needs one
 java_trust="-Djavax.net.ssl.trustStore=$trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=$store_password"
 log()    { echo "$(date -Is) vm-keeper $*"; }
-status() { echo "$1" > "$state/vm.status"; }
+status() { echo "$1" > "$state/vm.status.new" && mv -f "$state/vm.status.new" "$state/vm.status"; }
 
 # Wait in the background so the TERM trap can run; a shell replaced by `exec sleep` runs no traps.
 idle() { while :; do sleep 3600 & wait $!; done; }
@@ -157,7 +157,10 @@ configure_vm || fail "configuring the VM's trust"
 bound_writeback
 boot_time
 log "starting Kind nodes"
-podman ps -aq --filter label=io.x-k8s.kind.cluster | xargs -r podman start || fail "starting Kind nodes"
+nodes=$(podman ps -aq --filter label=io.x-k8s.kind.cluster) || fail "listing Kind nodes"
+if [ -n "$nodes" ]; then
+  printf '%s\n' "$nodes" | xargs podman start || fail "starting Kind nodes"
+fi
 log "ready"
 status ready
 idle

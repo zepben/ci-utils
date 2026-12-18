@@ -2,18 +2,18 @@
 
 import logging
 import os
-import shutil
 import socket
 import subprocess
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from zep_dev.agent_sandboxes import openshell
+from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.openshell import Gateway
-from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS
+from zep_dev.agent_sandboxes.providers import ProviderKind
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure import tool_installation
@@ -106,8 +106,12 @@ def answers() -> bool:
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=1):
             return True
-    except OSError:
+    except ConnectionRefusedError:
         return False
+    except OSError as error:
+        raise ZepDevError(
+            f"Cannot check the OpenShell gateway at {ENDPOINT}: {error}"
+        ) from error
 
 
 def ensure_running() -> Gateway:
@@ -120,7 +124,6 @@ def ensure_running() -> Gateway:
         _prepare(paths)
         _start(paths)
     _check_version(gateway, paths)
-    _import_provider_profiles(gateway)
     return gateway
 
 
@@ -151,14 +154,14 @@ def _prepare(paths: GatewayPaths) -> None:
 def _register(paths: GatewayPaths) -> None:
     """Register the OpenShell gateway for the OpenShell CLI, which also makes it the active one."""
     mtls = paths.registration_dir / "mtls"
-    mtls.mkdir(parents=True, exist_ok=True)
+    mtls.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mtls.chmod(0o700)
     for source, target in (
         ("ca.crt", "ca.crt"),
         ("client/tls.crt", "tls.crt"),
         ("client/tls.key", "tls.key"),
     ):
-        shutil.copyfile(paths.tls_dir / source, mtls / target)
-    (mtls / "tls.key").chmod(0o600)
+        write_private_file(mtls / target, (paths.tls_dir / source).read_bytes())
     execute(
         str(paths.bin_dir / "openshell"),
         "gateway",
@@ -232,11 +235,12 @@ def _gateway_pid(paths: GatewayPaths) -> str:
     return "unknown"
 
 
-def _import_provider_profiles(gateway: Gateway) -> None:
-    """Import each profile only when absent: they are content-addressed, so never updated."""
-    for kind in PROVIDER_KINDS:
+def ensure_profiles(gateway: Gateway, kinds: Iterable[ProviderKind]) -> None:
+    """Only a successful catalogue lookup can establish that a profile needs importing."""
+    existing = openshell.profile_ids(gateway)
+    for kind in kinds:
         profile, document = kind.profile()
-        if openshell.profile_exists(gateway, profile):
+        if profile in existing:
             continue
         with tempfile.TemporaryDirectory(prefix="zep-dev-profile-") as directory:
             path = Path(directory) / f"{kind.name}-provider-profile.yaml"

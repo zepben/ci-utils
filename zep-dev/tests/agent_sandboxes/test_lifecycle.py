@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.git import git, refs
-from tests.support.openshell import IMAGE, SANDBOX, FakeOpenShell, copy_of
+from tests.support.git import commit_all, git, init_repository, refs
+from tests.support.openshell import (
+    IMAGE,
+    SANDBOX,
+    FakeOpenShell,
+    sandbox_repository_for,
+)
 from zep_dev.agent_sandboxes import lifecycle, repositories
 from zep_dev.agent_sandboxes.openshell import OpenShellSandbox, SandboxReport
 from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
@@ -16,8 +21,8 @@ from zep_dev.agent_sandboxes.spec import (
     VmMemory,
     VmReady,
     VmStarting,
+    sandbox_host_paths,
     sandbox_name,
-    sandbox_paths,
 )
 from zep_dev.errors import ZepDevError
 
@@ -149,7 +154,8 @@ def test_missing_providers_are_created_from_their_credential_files_before_the_sa
         GITHUB_PROVIDER: {"GITHUB_TOKEN": "ghp_secret"},
         NEXUS_PROVIDER: {"NEXUS_USERNAME": "will", "NEXUS_PASSWORD": "secret"},
     }
-    assert fake_openshell.operations()[2:5] == [
+    assert fake_openshell.operations()[2:6] == [
+        "profiles",
         "create-provider",
         "create-provider",
         "create",
@@ -204,7 +210,7 @@ def test_create_applies_the_sandbox_policy(fake_openshell: FakeOpenShell) -> Non
 
 def test_vm_failure_is_reported_with_the_vm_log(fake_openshell: FakeOpenShell) -> None:
     fake_openshell.providers |= OURS
-    fake_openshell.vm_status = VmFailed("podman machine init")
+    fake_openshell.vm_startup_status = VmFailed("podman machine init")
 
     with pytest.raises(ZepDevError, match=r"podman machine init failed; see .*vm\.log"):
         create()
@@ -212,7 +218,7 @@ def test_vm_failure_is_reported_with_the_vm_log(fake_openshell: FakeOpenShell) -
 
 def test_vm_not_ready_in_time_is_reported(fake_openshell: FakeOpenShell) -> None:
     fake_openshell.providers |= OURS
-    fake_openshell.vm_status = VmStarting()
+    fake_openshell.vm_startup_status = VmStarting()
 
     with pytest.raises(ZepDevError, match="not ready after 10 minutes"):
         create()
@@ -221,7 +227,8 @@ def test_vm_not_ready_in_time_is_reported(fake_openshell: FakeOpenShell) -> None
 def test_describe_shows_the_spec_the_vm_and_kind_nodes(
     fake_openshell: FakeOpenShell,
 ) -> None:
-    fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Ready")
+    fake_openshell.providers |= OURS
+    create()
     fake_openshell.report_output = SandboxReport(
         environment={
             "ZEP_DEV_VM_MEMORY_MIB": "8192",
@@ -247,6 +254,8 @@ def test_describe_shows_the_spec_the_vm_and_kind_nodes(
 def test_describe_of_a_stopped_sandbox_does_not_run_anything_in_it(
     fake_openshell: FakeOpenShell,
 ) -> None:
+    fake_openshell.providers |= OURS
+    create()
     fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
 
     assert lifecycle.describe(HCS).splitlines() == [
@@ -276,7 +285,8 @@ def test_commands_on_a_missing_sandbox_are_refused(
 
 
 def test_destroy_deletes_without_confirmation(fake_openshell: FakeOpenShell) -> None:
-    fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Ready")
+    fake_openshell.providers |= OURS
+    create()
 
     lifecycle.destroy(HCS, discard=False, progress=ignore)
 
@@ -298,12 +308,14 @@ def test_create_checks_the_repositories_before_creating_the_sandbox(
     assert "create" not in fake_openshell.operations()
 
 
-def test_create_refuses_two_links_with_one_sandbox_name(
+def test_create_refuses_duplicate_sandbox_repository_names(
     fake_openshell: FakeOpenShell, host_repository: Path
 ) -> None:
     fake_openshell.providers |= OURS
 
-    with pytest.raises(ZepDevError, match="the Sandbox name hosting-capacity-service"):
+    with pytest.raises(
+        ZepDevError, match="the Sandbox repository name hosting-capacity-service"
+    ):
         create(host_repository, host_repository / ".", name=SANDBOX)
 
     assert "create" not in fake_openshell.operations()
@@ -318,12 +330,12 @@ def test_create_links_each_repository_once_the_vm_is_ready(
 
     operations = fake_openshell.operations()
     assert operations.index("wait-vm") < operations.index("ssh-config")
-    assert git("rev-parse", "HEAD", cwd=copy_of(sandbox_home, host_repository)) == git(
-        "rev-parse", "HEAD", cwd=host_repository
-    )
-    paths = sandbox_paths(os.environ, SANDBOX)
+    assert git(
+        "rev-parse", "HEAD", cwd=sandbox_repository_for(sandbox_home, host_repository)
+    ) == git("rev-parse", "HEAD", cwd=host_repository)
+    paths = sandbox_host_paths(os.environ, SANDBOX)
     assert paths.ssh_config.read_text().startswith(f"Host openshell-{SANDBOX}.default")
-    assert repositories.listed(paths) == [(host_repository / ".git").resolve()]
+    assert repositories.linked(paths) == [(host_repository / ".git").resolve()]
 
 
 def test_a_failed_link_keeps_the_sandbox_links_the_others_and_does_not_enter(
@@ -341,16 +353,17 @@ def test_a_failed_link_keeps_the_sandbox_links_the_others_and_does_not_enter(
     git("remote", "add", SANDBOX, "https://example.org/ewb.git", cwd=other)
 
     with pytest.raises(
-        ZepDevError, match=f"failed for {other}; rerun: zep-dev sandbox link"
+        ZepDevError,
+        match=f"not linked: {other}. Link a repository with: zep-dev sandbox link",
     ):
         create(other, host_repository, name=SANDBOX, enter=True)
 
     assert SANDBOX in fake_openshell.sandboxes
-    assert copy_of(sandbox_home, host_repository).is_dir()
+    assert sandbox_repository_for(sandbox_home, host_repository).is_dir()
     assert replaced == []
 
 
-def test_create_with_enter_opens_a_shell_in_the_current_repositorys_copy(
+def test_create_with_enter_opens_a_shell_in_the_linked_sandbox_repository(
     fake_openshell: FakeOpenShell,
     sandbox_home: Path,
     host_repository: Path,
@@ -363,6 +376,7 @@ def test_create_with_enter_opens_a_shell_in_the_current_repositorys_copy(
     with pytest.raises(SystemExit):
         create(Path("."), name=SANDBOX, enter=True)
 
+    assert fake_openshell.operations().count("gateway") == 1
     [arguments] = replaced
     assert arguments[-1] == "/home/dev/git/hosting-capacity-service"
 
@@ -371,13 +385,13 @@ def test_create_removes_a_stale_operational_directory(
     fake_openshell: FakeOpenShell,
 ) -> None:
     fake_openshell.providers |= OURS
-    stale = sandbox_paths(os.environ, HCS).directory / "repositories"
+    stale = sandbox_host_paths(os.environ, HCS).directory / "repositories"
     stale.parent.mkdir(parents=True)
     stale.write_text("/home/u/git/gone/.git\n")
 
     create()
 
-    assert not stale.exists()
+    assert stale.read_text() == ""
 
 
 def test_create_refuses_a_symlinked_operational_directory(
@@ -387,7 +401,7 @@ def test_create_refuses_a_symlinked_operational_directory(
     target = tmp_path / "elsewhere"
     target.mkdir()
     (target / "keep").write_text("keep")
-    directory = sandbox_paths(os.environ, HCS).directory
+    directory = sandbox_host_paths(os.environ, HCS).directory
     directory.parent.mkdir(parents=True)
     directory.symlink_to(target)
 
@@ -408,22 +422,23 @@ def linked(
     return host_repository
 
 
-def test_destroy_fetches_and_unlinks_every_repository_before_deleting(
+def test_destroy_fetches_branches_without_removing_individual_sandbox_repositories(
     fake_openshell: FakeOpenShell, sandbox_home: Path, linked: Path
 ) -> None:
-    (copy_of(sandbox_home, linked) / "auth.py").write_text("token = 'agent'\n")
+    tree = sandbox_repository_for(sandbox_home, linked)
+    (tree / "auth.py").write_text("changed")
+    head = commit_all(tree, "Agent work")
 
     lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
 
-    assert git("show", f"{SANDBOX}/zep-dev/uncommitted:auth.py", cwd=linked) == (
-        "token = 'agent'"
-    )
+    assert refs(linked)[f"refs/remotes/{SANDBOX}/will-auth"] == head
+    assert tree.exists()  # FakeOpenShell only records deletion of the Sandbox.
     assert fake_openshell.sandboxes == {}
-    assert not sandbox_paths(os.environ, SANDBOX).directory.exists()
+    assert not sandbox_host_paths(os.environ, SANDBOX).directory.exists()
     assert git("remote", cwd=linked).splitlines() == [SANDBOX, "origin"]
 
 
-def test_a_failed_unlink_stops_destroy(
+def test_a_failed_fetch_stops_destroy(
     fake_openshell: FakeOpenShell,
     sandbox_home: Path,
     linked: Path,
@@ -435,7 +450,7 @@ def test_a_failed_unlink_stops_destroy(
         lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
 
     assert SANDBOX in fake_openshell.sandboxes
-    assert copy_of(sandbox_home, linked).is_dir()
+    assert sandbox_repository_for(sandbox_home, linked).is_dir()
 
 
 def test_destroy_of_a_stopped_sandbox_with_linked_repositories_points_to_discard(
@@ -461,18 +476,95 @@ def test_destroy_discard_deletes_without_fetching(
     assert refs(linked) == before
 
 
-def test_destroy_skips_a_repository_that_no_longer_exists(
-    fake_openshell: FakeOpenShell, sandbox_home: Path, linked: Path
+def test_missing_host_repository_stops_destroy(
+    fake_openshell: FakeOpenShell, linked: Path
 ) -> None:
-    paths = sandbox_paths(os.environ, SANDBOX)
-    gone = Path("/home/u/git/gone/.git")
-    paths.repositories.write_text(paths.repositories.read_text() + f"{gone}\n")
+    common_dir = linked / ".git"
+    linked.rename(linked.with_name("moved"))
     messages: list[str] = []
+    with pytest.raises(ZepDevError, match="checks before removal failed"):
+        lifecycle.destroy(SANDBOX, discard=False, progress=messages.append)
+    assert "no longer exists" in messages[0]
+    assert SANDBOX in fake_openshell.sandboxes
+    lifecycle.unlink(SANDBOX, [common_dir], ignore, discard=True)
+    assert repositories.linked(sandbox_host_paths(os.environ, SANDBOX)) == []
 
-    lifecycle.destroy(SANDBOX, discard=False, progress=messages.append)
 
-    assert f"  skipping {gone}: it no longer exists" in messages
-    assert fake_openshell.sandboxes == {}
+def test_destroy_requires_explicit_discard_when_links_are_unknown(
+    fake_openshell: FakeOpenShell, linked: Path
+) -> None:
+    sandbox_host_paths(os.environ, SANDBOX).repositories.unlink()
+    fake_openshell.report_output = SandboxReport(
+        fake_openshell.created[SANDBOX].spec.environment(), VmReady(), []
+    )
+    assert "unknown (missing list of linked repositories)" in lifecycle.describe(
+        SANDBOX
+    )
+    with pytest.raises(ZepDevError, match="Cannot read linked repositories"):
+        lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
+    assert SANDBOX in fake_openshell.sandboxes
+    lifecycle.destroy(SANDBOX, discard=True, progress=ignore)
+    assert SANDBOX not in fake_openshell.sandboxes
+
+
+@pytest.fixture
+def other(linked: Path) -> Path:
+    other = init_repository(linked.parent / "other")
+    git("config", "user.name", "Test", cwd=other)
+    git("config", "user.email", "test@example.org", cwd=other)
+    commit_all(other, "Initial")
+    lifecycle.link(SANDBOX, [other], ignore)
+    return other
+
+
+@pytest.mark.parametrize("command", ["unlink", "destroy"])
+@pytest.mark.parametrize("unfinished", [1, 2], ids=["second-only", "both"])
+def test_all_selected_repositories_are_checked_before_any_fetch(
+    command: str,
+    unfinished: int,
+    fake_openshell: FakeOpenShell,
+    sandbox_home: Path,
+    linked: Path,
+    other: Path,
+) -> None:
+    first = sandbox_repository_for(sandbox_home, linked)
+    second = sandbox_repository_for(sandbox_home, other)
+    commit_all(first, "New commit")
+    before = refs(linked)
+    (second / "unfinished").touch()
+    if unfinished == 2:
+        (first / "unfinished").touch()
+    messages: list[str] = []
+    with pytest.raises(ZepDevError, match="No Sandbox repositories removed"):
+        if command == "unlink":
+            lifecycle.unlink(SANDBOX, [linked, other], messages.append)
+        else:
+            lifecycle.destroy(SANDBOX, discard=False, progress=messages.append)
+    assert len(messages) == unfinished
+    assert all("uncommitted changes" in message for message in messages)
+    assert refs(linked) == before
+    assert first.exists() and second.exists()
+    assert SANDBOX in fake_openshell.sandboxes
+    assert len(repositories.linked(sandbox_host_paths(os.environ, SANDBOX))) == 2
+
+
+def test_unlink_discard_still_checks_links_and_only_removes_selected_sandbox_repositories(
+    linked: Path, other: Path, sandbox_home: Path
+) -> None:
+    tree = sandbox_repository_for(sandbox_home, linked)
+    (tree / "unfinished").touch()
+    before = refs(linked)
+    unlinked = init_repository(linked.parent / "unlinked")
+    with pytest.raises(ZepDevError, match="cannot unlink"):
+        lifecycle.unlink(SANDBOX, [linked, unlinked], ignore, discard=True)
+    assert tree.exists()
+    lifecycle.unlink(SANDBOX, [linked], ignore, discard=True)
+    assert refs(linked) == before
+    assert not tree.exists()
+    assert sandbox_repository_for(sandbox_home, other).exists()
+    assert repositories.linked(sandbox_host_paths(os.environ, SANDBOX)) == [
+        other / ".git"
+    ]
 
 
 def test_link_refuses_a_sandbox_that_is_not_ready(
@@ -488,14 +580,14 @@ def test_unlink_then_link_moves_a_repository_out_of_and_back_into_the_sandbox(
     fake_openshell: FakeOpenShell, sandbox_home: Path, linked: Path
 ) -> None:
     lifecycle.unlink(SANDBOX, [linked], ignore)
-    assert not copy_of(sandbox_home, linked).exists()
+    assert not sandbox_repository_for(sandbox_home, linked).exists()
 
     lifecycle.link(SANDBOX, [linked], ignore)
 
-    assert copy_of(sandbox_home, linked).is_dir()
+    assert sandbox_repository_for(sandbox_home, linked).is_dir()
 
 
-def test_describe_lists_each_linked_repository_with_its_copy(
+def test_describe_shows_both_repository_paths_for_each_link(
     fake_openshell: FakeOpenShell, linked: Path
 ) -> None:
     fake_openshell.sandboxes[SANDBOX] = OpenShellSandbox(name=SANDBOX, phase="Stopped")
@@ -511,7 +603,7 @@ def test_describe_lists_each_linked_repository_with_its_copy(
     [(True, "/home/dev/git/hosting-capacity-service"), (False, "/home/dev")],
     ids=["linked-repository", "elsewhere"],
 )
-def test_shell_starts_in_the_current_repositorys_copy_otherwise_in_home(
+def test_shell_starts_in_the_corresponding_sandbox_repository_if_linked_otherwise_in_home(
     fake_openshell: FakeOpenShell,
     linked: Path,
     tmp_path: Path,
@@ -529,3 +621,52 @@ def test_shell_starts_in_the_current_repositorys_copy_otherwise_in_home(
     [arguments] = replaced
     assert arguments[:3] == ["/fake/openshell/bin/openshell", "-g", "zep-dev"]
     assert arguments[-1] == start
+
+
+@pytest.mark.parametrize("command", ["unlink", "destroy"])
+def test_a_later_fetch_failure_preserves_all_sandbox_repositories_and_links(
+    command: str,
+    fake_openshell: FakeOpenShell,
+    sandbox_home: Path,
+    linked: Path,
+    other: Path,
+) -> None:
+    first = sandbox_repository_for(sandbox_home, linked)
+    second = sandbox_repository_for(sandbox_home, other)
+    head = commit_all(first, "New work")
+    # Both repositories pass the checks but Git refuses the second fetch.
+    git("config", "protocol.file.allow", "never", cwd=other)
+    with pytest.raises(ZepDevError, match="git fetch hcs-auth failed"):
+        if command == "unlink":
+            lifecycle.unlink(SANDBOX, [linked, other], ignore)
+        else:
+            lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
+    assert refs(linked)[f"refs/remotes/{SANDBOX}/will-auth"] == head
+    assert first.exists() and second.exists()
+    assert SANDBOX in fake_openshell.sandboxes
+    assert repositories.linked(sandbox_host_paths(os.environ, SANDBOX)) == [
+        linked / ".git",
+        other / ".git",
+    ]
+    git("config", "--unset", "protocol.file.allow", cwd=other)
+    lifecycle.unlink(SANDBOX, [linked, other], ignore)
+    assert not first.exists() and not second.exists()
+    assert repositories.linked(sandbox_host_paths(os.environ, SANDBOX)) == []
+
+
+def test_unavailable_podman_is_not_a_ready_vm_with_no_nodes(
+    fake_openshell: FakeOpenShell,
+) -> None:
+    fake_openshell.providers |= OURS
+    create()
+    env = fake_openshell.created[HCS].spec.environment()
+    fake_openshell.report_output = SandboxReport(env, VmReady(), None)
+    assert lifecycle.describe(HCS).splitlines()[-2:] == [
+        "VM:         Podman unavailable",
+        "Kind nodes: unknown",
+    ]
+    fake_openshell.report_output = SandboxReport(env, VmReady(), [])
+    assert lifecycle.describe(HCS).splitlines()[-2:] == [
+        "VM:         ready",
+        "Kind nodes: -",
+    ]

@@ -23,7 +23,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmMemory,
     VmReady,
     VmStarting,
-    VmStatus,
+    VmStartupStatus,
     sandbox_name,
 )
 from zep_dev.errors import ZepDevError
@@ -146,14 +146,24 @@ def test_openshell_json_is_read_into_models_ignoring_unknown_fields(
     assert openshell.status(GATEWAY).version == "0.1.12"
 
 
-@pytest.mark.parametrize(("returncode", "exists"), [(0, True), (1, False)])
-def test_profile_exists_when_openshell_can_describe_it(
-    fake_execute: FakeExecuteFactory, returncode: int, exists: bool
+def test_profile_ids_come_from_the_visible_catalogue(
+    fake_execute: FakeExecuteFactory,
 ) -> None:
     fake_execute(openshell).on(
-        *GATEWAY.command("provider", "profile", "describe"), returncode=returncode
+        *GATEWAY.command("provider", "profile", "list"),
+        stdout='[{"id":"github","scope":"global"},{"id":"nexus"}]',
     )
-    assert openshell.profile_exists(GATEWAY, "zep-dev-github-1234abcd") is exists
+    assert openshell.profile_ids(GATEWAY) == {"github", "nexus"}
+
+
+def test_a_failed_profile_lookup_is_not_an_empty_catalogue(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    fake_execute(openshell).on(
+        *GATEWAY.command("provider", "profile", "list"), returncode=1
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        openshell.profile_ids(GATEWAY)
 
 
 def test_openshell_tools_are_pinned_to_one_release() -> None:
@@ -165,40 +175,41 @@ def test_openshell_tools_are_pinned_to_one_release() -> None:
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stdout", "status"),
+    ("stdout", "status"),
     [
-        (0, "ready\n", VmReady()),
-        (0, "failed: podman machine init\n", VmFailed("podman machine init")),
-        (1, "", VmStarting()),
+        ("ready\n", VmReady()),
+        ("failed: podman machine init\n", VmFailed("podman machine init")),
+        ("starting\n", VmStarting()),
     ],
     ids=["ready", "failed", "timed-out"],
 )
-def test_wait_for_vm_reads_the_vm_keepers_status_in_one_exec(
-    fake_execute: FakeExecuteFactory, returncode: int, stdout: str, status: VmStatus
+def test_wait_for_vm_startup_reads_the_vm_keepers_status_in_one_exec(
+    fake_execute: FakeExecuteFactory, stdout: str, status: VmStartupStatus
 ) -> None:
     calls = fake_execute(openshell).on(
-        *GATEWAY.command("sandbox", "exec"), stdout=stdout, returncode=returncode
+        *GATEWAY.command("sandbox", "exec"), stdout=stdout
     )
 
-    assert openshell.wait_for_vm(GATEWAY, SPEC.name) == status
+    assert openshell.wait_for_vm_startup(GATEWAY, SPEC.name) == status
     [call] = calls.calls
-    assert option_value(call.args, "--timeout") == "600"
-    assert call.args[-2:] == (
+    assert int(option_value(call.args, "--timeout")) > openshell.VM_TIMEOUT_SECONDS
+    assert call.args[-3:] == (
         "/home/dev/.local/state/zep-dev/vm.status",
         "/home/dev/.local/state/zep-dev/vm.log",
+        "600",
     )
 
 
-def run_wait_for_vm(
+def run_wait_for_vm_startup(
     fake_execute: FakeExecuteFactory, status: Path, log: Path
 ) -> subprocess.CompletedProcess[str]:
     calls = fake_execute(openshell).on(
         *GATEWAY.command("sandbox", "exec"), stdout="ready\n"
     )
-    openshell.wait_for_vm(GATEWAY, SPEC.name)
-    script, zero, _, _ = calls.calls[0].args[-4:]
+    openshell.wait_for_vm_startup(GATEWAY, SPEC.name)
+    script, zero, _, _, _ = calls.calls[0].args[-5:]
     return subprocess.run(
-        ["sh", "-c", script, zero, str(status), str(log)],
+        ["sh", "-c", script, zero, str(status), str(log), "0"],
         capture_output=True,
         text=True,
         check=True,
@@ -217,7 +228,7 @@ def test_waiting_for_the_vm_shows_only_the_vm_keepers_steps(
         "2026-12-16T02:46:00+00:00 vm-keeper ready\n"
     )
 
-    result = run_wait_for_vm(fake_execute, status, log)
+    result = run_wait_for_vm_startup(fake_execute, status, log)
 
     assert result.stderr == "    02:44:43 starting the VM\n    02:46:00 ready\n"
     assert result.stdout == "ready\n"
@@ -229,7 +240,7 @@ def test_waiting_for_the_vm_before_its_log_exists_shows_nothing(
     status = tmp_path / "vm.status"
     status.write_text("ready\n")
 
-    result = run_wait_for_vm(fake_execute, status, tmp_path / "vm.log")
+    result = run_wait_for_vm_startup(fake_execute, status, tmp_path / "vm.log")
 
     assert result.stderr == ""
     assert result.stdout == "ready\n"
@@ -267,7 +278,7 @@ def test_shell_starts_a_login_shell_in_the_directory_it_is_given(
     assert result.stdout.strip() == str(directory)
 
 
-def test_report_reads_the_sandbox_environment_vm_status_and_kind_nodes(
+def test_report_reads_the_sandbox_environment_vm_startup_status_and_kind_nodes(
     fake_execute: FakeExecuteFactory,
 ) -> None:
     fake_execute(openshell).on(
@@ -326,3 +337,41 @@ def test_denials_read_the_gateways_whole_buffer_and_follow_only_when_asked(
     assert arguments[3:] == ["logs", "hcs", "--source", "sandbox", "-n", "2000"] + (
         ["--tail"] if follow else []
     )
+
+
+def test_vm_wait_reports_the_deadline_without_an_exec_failure(
+    fake_execute: FakeExecuteFactory, tmp_path: Path
+) -> None:
+    result = run_wait_for_vm_startup(
+        fake_execute, tmp_path / "status", tmp_path / "log"
+    )
+    assert result.stdout == "starting\n"
+
+
+def test_vm_wait_does_not_report_an_exec_failure_as_a_timeout(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    fake_execute(openshell).on(*GATEWAY.command("sandbox", "exec"), returncode=1)
+    with pytest.raises(ZepDevError, match="OpenShell failed"):
+        openshell.wait_for_vm_startup(GATEWAY, SPEC.name)
+
+
+def test_report_marks_nodes_unknown_when_podman_fails(
+    fake_execute: FakeExecuteFactory, tmp_path: Path
+) -> None:
+    result = subprocess.run(
+        [
+            "sh",
+            "-c",
+            "podman() { return 125; }\n" + openshell._REPORT,
+            "sh",
+            str(tmp_path / "status"),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    fake_execute(openshell).on(
+        *GATEWAY.command("sandbox", "exec"), stdout=result.stdout
+    )
+    assert openshell.report(GATEWAY, SPEC.name).kind_nodes is None

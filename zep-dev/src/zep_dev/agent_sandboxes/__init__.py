@@ -1,1 +1,1 @@
-"""Sandboxes in which Agents work on copies of a Developer's repositories."""
+"""Sandboxes in which Agents work on independent Git repositories."""

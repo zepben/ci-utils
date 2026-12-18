@@ -1,6 +1,6 @@
 # Zep Dev
 
-`zep-dev` creates local Kubernetes development Environments and provides chart utilities and repository operations for local and CI use.
+`zep-dev` creates local Kubernetes development Environments and [Agent Sandboxes](docs/agent_sandboxes/usage.md) and provides chart utilities and repository operations for local and CI use.
 
 - A **Template** ([example](examples/integration/template.yaml)) defines how the Environment is deployed and configured.
 - A **Distribution** selects the application charts, if the Template uses any.
@@ -37,11 +37,17 @@ To use zep-dev outside a project virtualenv, install it with [uv](https://docs.a
 uv tool install 'zep-dev @ git+https://github.com/zepben/ci-utils.git@main#subdirectory=zep-dev'
 ```
 
+## Agent Sandboxes
+
+A Sandbox gives an Agent independent Git repositories and a VM for Podman and Kind.
+See [setup, Git workflow and recovery](docs/agent_sandboxes/usage.md) before the first run.
+
 ## Development
 
 | Area | Contracts and structure | Terms |
 | --- | --- | --- |
 | Development Environments | [Documentation](docs/development_environments/context.md) | [Terms](docs/development_environments/language.md) |
+| Agent Sandboxes | [Documentation](docs/agent_sandboxes/context.md) | [Terms](docs/agent_sandboxes/language.md) |
 | CI | [Documentation](docs/ci/context.md) | [Terms](docs/ci/language.md) |
 
 From the repository root, using Python 3.12 or later:
@@ -59,6 +65,7 @@ The tool uses a small subset of [Domain-Driven Design](https://en.wikipedia.org/
 | Context | Responsibility | Documentation |
 | --- | --- | --- |
 | Development Environments | Create, reuse, inspect and destroy named local Kubernetes Environments. | [Context](docs/development_environments/context.md), [language](docs/development_environments/language.md) |
+| Agent Sandboxes | Give Agents independent repositories and a private development VM. | [Context](docs/agent_sandboxes/context.md), [language](docs/agent_sandboxes/language.md) |
 | CI | Reusable repository checks and maintenance operations, callable locally or by CI. | [Context](docs/ci/context.md), [language](docs/ci/language.md) |
 
 Use the relevant context's terms in code, tests, errors and documentation. Tests enforce the dependency boundaries. Existing chart and tool utilities remain outside these contexts, with shared contracts available to their consumers.

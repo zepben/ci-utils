@@ -12,10 +12,10 @@ from zep_dev.agent_sandboxes.spec import (
     VmMemory,
     VmReady,
     VmStarting,
-    VmStatus,
+    VmStartupStatus,
+    sandbox_host_paths,
     sandbox_name,
-    sandbox_paths,
-    vm_status,
+    vm_startup_status,
 )
 
 
@@ -91,15 +91,15 @@ def test_sandbox_environment_points_podman_at_the_vm_of_the_sandbox_user() -> No
         ("failed: podman machine init\n", VmFailed("podman machine init")),
     ],
 )
-def test_vm_status_parses_the_vm_keepers_status_file(
-    text: str, status: VmStatus
+def test_vm_startup_status_parses_the_vm_keepers_status_file(
+    text: str, status: VmStartupStatus
 ) -> None:
-    assert vm_status(text) == status
+    assert vm_startup_status(text) == status
 
 
-def test_unexpected_vm_status_is_a_bug_not_a_user_error() -> None:
+def test_unexpected_vm_startup_status_is_a_bug_not_a_user_error() -> None:
     with pytest.raises(RuntimeError, match="unexpected VM keeper status 'stopped'"):
-        vm_status("stopped")
+        vm_startup_status("stopped")
 
 
 def test_sandbox_spec_is_read_back_from_its_environment() -> None:
@@ -113,7 +113,7 @@ def test_environment_without_a_sandbox_spec_is_a_bug() -> None:
 
 
 def test_a_sandboxs_operational_directory_lies_under_xdg_state_home() -> None:
-    paths = sandbox_paths(
+    paths = sandbox_host_paths(
         {"HOME": "/home/u", "XDG_STATE_HOME": "/state"}, sandbox_name("hcs")
     )
     assert paths.directory == Path("/state/zep-dev/sandboxes/hcs")
@@ -122,12 +122,12 @@ def test_a_sandboxs_operational_directory_lies_under_xdg_state_home() -> None:
 
 
 def test_a_sandboxs_operational_directory_defaults_under_home() -> None:
-    paths = sandbox_paths({"HOME": "/home/u"}, sandbox_name("hcs"))
+    paths = sandbox_host_paths({"HOME": "/home/u"}, sandbox_name("hcs"))
     assert paths.directory == Path("/home/u/.local/state/zep-dev/sandboxes/hcs")
 
 
 def test_a_relative_xdg_state_home_is_refused() -> None:
     with pytest.raises(ValueError, match="XDG_STATE_HOME must be an absolute path"):
-        sandbox_paths(
+        sandbox_host_paths(
             {"HOME": "/home/u", "XDG_STATE_HOME": "state"}, sandbox_name("hcs")
         )

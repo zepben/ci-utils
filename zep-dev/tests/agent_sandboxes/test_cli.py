@@ -83,7 +83,7 @@ def test_link_and_unlink_default_to_the_current_repository(
 ) -> None:
     calls: list[object] = []
     monkeypatch.setattr(
-        lifecycle, command, lambda name, paths, progress: calls.append(paths)
+        lifecycle, command, lambda name, paths, progress, **options: calls.append(paths)
     )
 
     result = CliRunner().invoke(sandbox, [command, "hcs"])
@@ -116,3 +116,17 @@ def test_ssh_config_prints_only_the_host_block(fake_openshell: FakeOpenShell) ->
     result = CliRunner().invoke(sandbox, ["ssh-config", "hcs"])
 
     assert result.output == "Host openshell-hcs.default\n    User sandbox\n"
+
+
+def test_unlink_discard_applies_to_the_requested_repositories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(
+        lifecycle,
+        "unlink",
+        lambda name, paths, progress, discard: calls.append((paths, discard)),
+    )
+    result = CliRunner().invoke(sandbox, ["unlink", "hcs", "one", "two", "--discard"])
+    assert result.exit_code == 0
+    assert calls == [((Path("one"), Path("two")), True)]

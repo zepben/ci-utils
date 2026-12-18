@@ -49,7 +49,8 @@ class Cli(click.Group):
 
 
 @click.group(
-    cls=Cli, help="Manage development Environments, charts, and repository CI utilities"
+    cls=Cli,
+    help="Manage development Environments, Agent Sandboxes, charts and repository CI utilities",
 )
 @click.option(
     "-v", "--verbose", count=True, help="Increase log verbosity (-v=INFO, -vv=DEBUG)"

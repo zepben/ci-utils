@@ -157,6 +157,10 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
     records = tmp_path / "records"
     records.mkdir()
     installed.write_record(records)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tool").write_bytes(b"installed")
+    (bin_dir / "tool").chmod(0o755)
     selected = installed.model_copy(
         update={}
         if change is None
@@ -165,14 +169,12 @@ def test_install_skips_matching_tool_and_reinstalls_changed_identity(
     install = Mock()
     monkeypatch.setattr(install_module, "install_binary_tool", install)
 
-    install_module.install_tools([selected], tmp_path / "bin", records)
+    install_module.install_tools([selected], bin_dir, records)
 
     if change is None:
         install.assert_not_called()
     else:
-        install.assert_called_once_with(
-            selected, tmp_path / "bin", install_module.no_progress
-        )
+        install.assert_called_once_with(selected, bin_dir, install_module.no_progress)
     assert selected.is_recorded(records)
 
 

@@ -1,11 +1,9 @@
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-from zep_dev.errors import ZepDevError
-from zep_dev.infrastructure import execution, tools
+from zep_dev.infrastructure import execution
 
 
 def test_execute_forwards_input_environment_and_captured_streams() -> None:
@@ -49,14 +47,19 @@ def test_execute_preserves_failure_code_and_streams(check: bool) -> None:
         ) == execution.CommandResult(3, "output\n", "error\n")
 
 
-def test_execute_checks_managed_tool_availability_before_starting_a_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_execute_resolves_the_managed_tool_before_starting_a_process(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tools, "get_bin_dir", lambda: tmp_path / "missing-bin")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        execution, "resolve", lambda name: calls.append(("resolve", name))
+    )
 
-    def unexpected_process(*args: object, **kwargs: object) -> None:
-        pytest.fail("a missing managed tool must be refused before process creation")
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(("run", args[0]))
+        return subprocess.CompletedProcess(args, 0)
 
-    monkeypatch.setattr(subprocess, "run", unexpected_process)
-    with pytest.raises(ZepDevError, match="kind not installed"):
-        execution.execute("kind", "get", "clusters")
+    monkeypatch.setattr(subprocess, "run", run)
+    execution.execute("kind", "get", "clusters")
+
+    assert calls == [("resolve", "kind"), ("run", "kind")]

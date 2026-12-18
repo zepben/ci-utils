@@ -5,56 +5,98 @@ from pathlib import Path
 
 import pytest
 
-from zep_dev.errors import ZepDevError
-from zep_dev.infrastructure import tools
+from zep_dev.infrastructure import tool_installation, tools
 
 
 @pytest.fixture
-def bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def bin_dir() -> Path:
     d = tools.get_bin_dir()
     d.mkdir(parents=True)
     tools.get_record_dir().mkdir()
-    monkeypatch.setenv("PATH", f"{d}:{tmp_path}")
     return d
 
 
-def install_fake(tool: tools.RequiredTool, bin_dir: Path) -> None:
+@pytest.fixture
+def installed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace downloads with a stub executable; collect the names installed."""
+    names: list[str] = []
+
+    def install_stub(
+        tool: tools.RequiredTool, bin_dir: Path, progress: object = None
+    ) -> Path:
+        names.append(tool.name)
+        return install_fake_binary(tool, bin_dir)
+
+    monkeypatch.setattr(tool_installation, "install_binary_tool", install_stub)
+    return names
+
+
+def install_fake_binary(tool: tools.RequiredTool, bin_dir: Path) -> Path:
     executable = bin_dir / tool.name
     executable.write_text("#!/bin/sh\n")
     executable.chmod(0o755)
-    tool.write_record(tools.get_record_dir())
+    return executable
 
 
-def test_resolve_missing(bin_dir: Path) -> None:
-    with pytest.raises(ZepDevError, match="not installed"):
-        tools.resolve("kind")
+KIND = tools.TOOLS_BY_NAME["kind"]
 
 
-def test_resolve_not_executable(bin_dir: Path) -> None:
+def test_resolve_installs_a_missing_tool(bin_dir: Path, installed: list[str]) -> None:
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+    assert tool_installation.is_installed(KIND, bin_dir, tools.get_record_dir())
+
+
+def test_resolve_reinstalls_a_tool_that_is_not_executable(
+    bin_dir: Path, installed: list[str]
+) -> None:
     (bin_dir / "kind").write_text("data")
-    with pytest.raises(ZepDevError, match="not installed"):
-        tools.resolve("kind")
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
 
 
-def test_resolve_unknown(bin_dir: Path) -> None:
+def test_resolve_reinstalls_a_deleted_tool_whose_record_remains(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+
+
+def test_resolve_keeps_the_tool_this_zep_dev_pins(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    install_fake_binary(KIND, bin_dir)
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == []
+
+
+def test_resolve_replaces_a_tool_installed_from_another_manifest(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    install_fake_binary(KIND, bin_dir)
+    KIND.model_copy(update={"version": "v0.0.1"}).write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+    assert KIND.is_recorded(tools.get_record_dir())
+
+
+def test_resolve_refuses_an_unmanaged_tool(installed: list[str]) -> None:
     with pytest.raises(Exception, match="Failed to locate tool"):
-        tools.resolve("nosuch")
+        tool_installation.resolve("nosuch")
 
-
-def test_resolve_accepts_the_tool_this_zep_dev_pins(bin_dir: Path) -> None:
-    install_fake(tools.TOOLS_BY_NAME["kind"], bin_dir)
-
-    tools.resolve("kind")
-
-
-def test_resolve_refuses_a_tool_installed_from_another_manifest(bin_dir: Path) -> None:
-    pinned = tools.TOOLS_BY_NAME["kind"]
-    install_fake(pinned.model_copy(update={"version": "v0.0.1"}), bin_dir)
-
-    with pytest.raises(
-        ZepDevError, match=f"not the kind {pinned.version} this zep-dev pins"
-    ):
-        tools.resolve("kind")
+    assert installed == []
 
 
 @pytest.mark.parametrize("in_virtualenv", [True, False], ids=["virtualenv", "system"])

@@ -25,7 +25,13 @@ from tenacity import (
 )
 
 from zep_dev.errors import ZepDevError
-from zep_dev.infrastructure.tools import ArchiveFormat, RequiredTool
+from zep_dev.infrastructure.tools import (
+    TOOLS_BY_NAME,
+    ArchiveFormat,
+    RequiredTool,
+    get_bin_dir,
+    get_record_dir,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -177,21 +183,49 @@ def install_binary_tool(
     return dest
 
 
+def is_installed(tool: RequiredTool, bin_dir: Path, record_dir: Path) -> bool:
+    """The executable is present and its record covers every field of this definition."""
+    path = bin_dir / tool.name
+    return (
+        path.is_file()
+        and os.access(path, os.X_OK)
+        and tool.is_recorded(record_dir=record_dir)
+    )
+
+
 def install_tools(
     tools: Iterable[RequiredTool],
     bin_dir: Path,
     record_dir: Path,
     progress: Progress = no_progress,
 ) -> None:
-    """Install each tool unless `record_dir` holds its record, which covers every field of its definition."""
+    """Install each tool that `is_installed` does not find."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     record_dir.mkdir(parents=True, exist_ok=True)
     for tool in tools:
-        if tool.is_recorded(record_dir=record_dir):
+        if is_installed(tool, bin_dir, record_dir):
             LOG.info(f"Skipping already installed tool: {tool.name}")
         else:
-            # Without a record no zep-dev accepts the tool, so an install interrupted
+            # Without a record the tool counts as not installed, so an install interrupted
             # after the replace cannot pass off the new binary as the old one.
             (record_dir / tool.name).unlink(missing_ok=True)
             install_binary_tool(tool, bin_dir, progress)
             tool.write_record(record_dir=record_dir)
+
+
+def resolve(name: str) -> None:
+    """
+    Install the pinned tool if it is missing or not the version this zep-dev pins.
+    We inject the bin dir in PATH earlier in execution, but
+    this acts as a runtime safeguard and prevents accidentally
+    adding another tool that is not covered.
+    """
+    tool = TOOLS_BY_NAME.get(name)
+    if tool is None:
+        raise Exception(f"Failed to locate tool: {name}")
+    bin_dir, record_dir = get_bin_dir(), get_record_dir()
+    if not is_installed(tool, bin_dir, record_dir):
+        LOG.warning(
+            "Installing %s %s, which this command needs", tool.name, tool.version
+        )
+        install_tools([tool], bin_dir, record_dir)

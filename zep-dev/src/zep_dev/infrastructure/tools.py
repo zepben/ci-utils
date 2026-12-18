@@ -1,7 +1,6 @@
-"""Managed-tool definitions, installation identity, paths and executable resolution."""
+"""Managed-tool definitions, installation identity and paths."""
 
 import json
-import os
 from contextlib import suppress
 from enum import StrEnum
 from pathlib import Path
@@ -9,7 +8,6 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.xdg import cache_home
 
 
@@ -146,23 +144,3 @@ def get_bin_dir() -> Path:
 
 def get_record_dir() -> Path:
     return get_tools_dir() / "records"
-
-
-def resolve(name: str) -> None:
-    """
-    Ensure our required tools are present and are the versions this zep-dev pins.
-    We inject the bin dir in PATH earlier in execution, but
-    this acts as a runtime safeguard and prevents accidentally
-    adding another tool that is not covered.
-    """
-    tool = TOOLS_BY_NAME.get(name)
-    if tool is None:
-        raise Exception(f"Failed to locate tool: {name}")
-    path = get_bin_dir() / tool.name
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise ZepDevError(f"{name} not installed at {path}; run: zep-dev tools install")
-    if not tool.is_recorded(record_dir=get_record_dir()):
-        raise ZepDevError(
-            f"{path} is not the {name} {tool.version} this zep-dev pins;"
-            " run: zep-dev tools install"
-        )

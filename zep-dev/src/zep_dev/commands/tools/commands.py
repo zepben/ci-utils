@@ -1,10 +1,7 @@
 import logging
 import platform
-import subprocess
-import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from importlib.resources import as_file, files
 
 import click
 
@@ -43,15 +40,6 @@ def install_helm_unit_tests() -> None:
     )
 
 
-def install_python_requirements() -> None:
-    LOG.info("Installing python requirements")
-    resource = files("zep_dev.resources").joinpath("python-requirements.txt")
-    with as_file(resource) as requirements:
-        subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "-r", str(requirements), "-qq"],
-        )
-
-
 def install_binary_tools() -> None:
     bin_dir = get_bin_dir()
     LOG.info(f"Installing tools to: {bin_dir}")
@@ -75,4 +63,3 @@ def install() -> None:
 
     install_binary_tools()
     install_helm_unit_tests()
-    install_python_requirements()

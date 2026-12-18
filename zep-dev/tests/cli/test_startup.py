@@ -1,4 +1,5 @@
 import os
+import sysconfig
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +22,12 @@ def test_add_bin_dir_to_path_prepends(
 
     with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=False):
         add_bin_dir_to_path()
-        assert os.environ["PATH"] == f"{bin_dir.resolve()}{os.pathsep}/usr/bin:/bin"
+        assert os.environ["PATH"].split(os.pathsep) == [
+            str(bin_dir.resolve()),
+            sysconfig.get_path("scripts"),
+            "/usr/bin",
+            "/bin",
+        ]
 
 
 @patch.object(cli_module, "resolve_registry_config")

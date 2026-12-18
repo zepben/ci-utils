@@ -54,6 +54,5 @@ clean:
 
 $(VENV): $(ZEP_DEV)/pyproject.toml
 	$(PYTHON) -m venv $(VENV)
-	$(ACTIVATE) pip install yamllint
 	$(ACTIVATE) pip install -e "./$(ZEP_DEV)[dev]"
 	touch $(VENV)

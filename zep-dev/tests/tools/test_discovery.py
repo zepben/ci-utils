@@ -1,4 +1,6 @@
+import shutil
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -70,3 +72,8 @@ def test_tool_location_does_not_depend_on_the_virtualenv(
     assert tools.get_tools_dir() == cache / "zep-dev/tools"
     assert tools.get_bin_dir() == cache / "zep-dev/tools/bin"
     assert tools.get_record_dir() == cache / "zep-dev/tools/records"
+
+
+@pytest.mark.parametrize("command", ["yamale", "yamllint"])
+def test_ct_validators_are_installed_beside_zep_dev(command: str) -> None:
+    assert shutil.which(command, path=sysconfig.get_path("scripts"))

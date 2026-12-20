@@ -144,7 +144,7 @@ refresh_trust || fail "copying the proxy CA"
 write_credential_files || fail "writing the credential files"
 if ! podman machine inspect "$machine" >/dev/null 2>&1; then
   log "initialising the VM from the baked disk"
-  # Shared before any repository is linked, so the VM sees Sandbox repositories linked later.
+  # Shared before cloning, so the VM sees the Sandbox repositories as they are created.
   mkdir -p "$HOME/git" || fail "creating ~/git"
   set -- --volume "$HOME/git:$HOME/git" --volume "$HOME/.config/containers:$HOME/.config/containers"
   # Without SSL_CERT_FILE: podman machine init copies the file it names, OpenShell's 220 KB CA bundle, into the VM's

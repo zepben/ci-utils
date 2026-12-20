@@ -11,7 +11,7 @@ belong to this context. Keep OpenShell's terms distinct from our own.
 | **Developer** | The person who manages Sandboxes, grants access and reviews and publishes the Agent's work. | `zep-dev sandbox` |
 | **Agent** | A program acting for a language model. It edits, tests and commits inside a Sandbox. | Claude Code, opencode |
 | **Host** | The environment where the Developer runs zep-dev and Git outside the Sandbox. | dev-env, distinct from the Podman host in [setup](setup.md#host) |
-| **Sandbox** | A named, isolated environment in which an Agent works, with a private VM and zero or more linked repositories. | `SandboxName`, one OpenShell sandbox on zep-dev's gateway |
+| **Sandbox** | A named, isolated environment in which an Agent works, with a private VM and zero or more Sandbox repositories. | `SandboxName`, one OpenShell sandbox on zep-dev's gateway |
 
 Lowercase “sandbox” on its own means sandboxing in general (seccomp, Landlock,
 virtiofsd's `--sandbox` flag), never a Sandbox.
@@ -22,17 +22,18 @@ virtiofsd's `--sandbox` flag), never a Sandbox.
 | --- | --- | --- |
 | **Host repository** | A Git repository on the Host. Its resolved Git common directory identifies it across all its worktrees. | `HostRepository.common_dir`, `repositories.find_common_dir` |
 | **Sandbox repository** | An independent Git repository inside a Sandbox, with its own branches, index and working tree. | `~/git/<name>`, `repositories.sandbox_repository_name` |
-| **Link** | The relationship between a Host repository and its corresponding Sandbox repository. The Host records which repositories are linked to each Sandbox. | `repositories.link`, `SandboxHostPaths.repositories`, `repositories.linked` |
+| **Repository selection** | The Host repositories the Developer selects at creation. The selection is fixed for the lifetime of the Sandbox. | `CreationPlan.repositories`, `SandboxHostPaths.repositories`, `repositories.recorded` |
+| **Clone** | Create an independent Sandbox repository from the selected Host branch and tags, without working-tree changes. | `repositories.clone`, `sandbox create --clone` |
 
 Git terms retain their Git meanings, including worktree, common directory, branch,
-remote, remote-tracking ref, refspec, push and fetch. A Git remote can outlive a
-Link: unlinking leaves the remote and fetched branches on the Host.
+remote, remote-tracking ref, refspec, push and fetch. Destroying a Sandbox leaves its Git remote
+and fetched branches on the Host.
 
 ## Sandbox configuration
 
 | Term | Meaning | Code or contract |
 | --- | --- | --- |
-| **Sandbox spec** | The name, Sandbox image and VM memory fixed at creation. Links can change without changing the spec. | `SandboxSpec` |
+| **Sandbox spec** | The name, Sandbox image and VM memory fixed at creation. The Host records the repository selection separately. | `SandboxSpec` |
 | **Sandbox image** | The locally built container image that supplies the Agents, tools and VM disk. The spec records its reference and immutable ID. | `SandboxImage`, `sandbox_image.resolve` |
 | **Sandbox image contract** | The versioned agreement between the image and zep-dev about the user, paths and runtime the image supplies. | `SANDBOX_IMAGE_LABEL`, `SANDBOX_IMAGE_CONTRACT`, [Containerfile](../../../sandbox-image/Containerfile) |
 | **Sandbox policy** | The OpenShell policy zep-dev applies at creation to restrict filesystem and network access. | `sandbox_policy.render` |

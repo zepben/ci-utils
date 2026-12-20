@@ -11,7 +11,7 @@ Give an Agent an isolated environment in which it can edit code, commit changes,
 build images and run integration tests without access to the Developer's working
 trees or the Host's Podman socket.
 
-The Developer links Host repositories to a Sandbox, fetches the Agent's commits
+The Developer selects Host repositories at creation, fetches the Agent's commits
 for review and decides what to publish.
 
 Agents manage Environments with ordinary zep-dev commands inside a Sandbox. This
@@ -24,9 +24,9 @@ Developer's Agent providers or install the Podman host's KVM CDI specification.
 | --- | --- | --- |
 | Sandbox existence and phase | OpenShell gateway | OpenShell sandbox lifecycle operations |
 | Sandbox spec | Name on the gateway, image and VM memory in the Sandbox environment | Fixed at creation |
-| Links | Sandbox's operational directory on the Host | Link and unlink; destruction removes the directory |
+| Repository selection | Sandbox's operational directory on the Host | Fixed at creation; destruction removes the directory |
 | Agent's branches and working tree | Sandbox repository | Git and filesystem operations inside the Sandbox |
-| Fetched branches | Remote-tracking refs in the Host repository | Git fetch; the refs survive unlink and destruction |
+| Fetched branches | Remote-tracking refs in the Host repository | Git fetch; the refs survive destruction |
 | VM startup result | Status file in the Sandbox | VM keeper at each start |
 | Provider credentials | OpenShell gateway | Provider management, independent of any one Sandbox |
 
@@ -56,12 +56,12 @@ Treat everything running inside the Sandbox, including the VM, as untrusted by t
 
 - Never mount a Host repository into a Sandbox or run Host Git in a repository
   writable by the Agent. Transfer commits over Git's SSH transport.
-- Use the Host’s records to determine which repositories are linked and where
+- Use the Host’s records to determine which repositories were selected and where
   to fetch their branches. The Agent cannot choose a Host destination.
 - Run builds and Kind clusters using the VM's Podman, never the Host's Podman socket.
 - VM traffic leaves through the OpenShell sandbox, so the Sandbox policy applies
   to it too. OpenShell substitutes provider credentials at allowed endpoints.
-  Linking a repository does not restrict provider access to that repository.
+  Cloning a repository does not restrict provider access to that repository.
 
 See `test_repositories.py`, `test_openshell.py`, `test_sandbox_policy.py` and the
 [workstation checks](#workstation-acceptance-checks).
@@ -80,7 +80,7 @@ Tests: `test_sandbox_image.py`, `test_spec.py`,
   tmpfs and outer Sandbox limit separately.
 - The VM keeper is the Sandbox's main process. It initialises the VM once from
   the baked disk. The VM shares the Sandbox's `~/git` and `~/.config/containers`,
-  so it sees Sandbox repositories linked after startup. Neither path is on the Host.
+  so it sees Sandbox repositories cloned after startup. Neither path is on the Host.
 - At each start the keeper refreshes proxy trust and placeholder files, starts the
   VM, configures guest trust, attempts to bound guest writeback, then lists and
   starts Kind nodes. Failed discovery is not an empty list. On startup failure the
@@ -139,35 +139,40 @@ Tests: `test_providers.py`, `test_openshell_gateway.py`,
   Credential-bearing endpoints belong in provider profiles, not also in the
   policy's uninspected TLS relays. Git uses the GitHub placeholder and rewrites
   common GitHub SSH origins to HTTPS (`SANDBOX_ENVIRONMENT`).
-- Wait for OpenShell readiness, then VM startup, before linking. Attempt all
-  requested links. On failure leave the Sandbox and successful Links in
-  place, report failures and do not enter the shell.
+- Record the complete selection on the Host before provisioning. An empty
+  selection remains known even if VM startup fails.
+- Wait for OpenShell readiness and VM startup, then attempt every clone. Report
+  the Sandbox ready only after all clones succeed. If any fail, report the
+  failures, keep the Sandbox for recovery and skip `--enter`.
 
-### Repository identity and linking
+### Repository selection and cloning
 
 Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
-- The Developer selects a worktree. It supplies the checked-out branch and Git
-  identity. Its resolved Git common directory identifies the Host repository
-  across all worktrees. Refuse HTTP(S) origin userinfo without printing the URL.
+- The Developer selects zero or more Host repositories at creation. The selection
+  is fixed for the lifetime of the Sandbox. Changing it requires a new Sandbox.
+  The Developer and Agent can still exchange commits and create branches.
+  Repositories the Agent creates independently are not part of automatic recovery.
+- Preflight resolves each selected worktree once. It supplies the branch name and
+  Git identity. Its resolved Git common directory identifies the Host repository
+  across all worktrees. Refuse a detached HEAD, a branch without a commit or
+  HTTP(S) origin userinfo, without printing the URL.
 - `repositories.sandbox_repository_name` derives the Sandbox repository name from the
   main worktree or bare repository, preserving relative paths between siblings.
-  A Sandbox cannot link one Host repository twice or give two Sandbox
-  repositories the same name.
-- Link pushes the current branch and tags, not working-tree changes. The
-  Sandbox repository checks out its own local branch without an upstream.
-  Later pushes update remote-tracking refs without moving the Agent's branch.
-- Record the Link on the Host only after checkout succeeds. If linking stops
-  partway through, the Developer can rerun it. A remote alone does not mean
-  the repositories are linked.
+  Refuse duplicate names, including two worktrees of the same Host repository.
+- Clone pushes the selected branch's tip at transfer time and the tags, not
+  working-tree changes. Switching the Host worktree during VM startup does not
+  change the selected branch. The Sandbox repository checks out its own branch
+  without an upstream. Later pushes update remote-tracking refs without moving
+  the Agent's branch.
 
-### Unlinking and destruction
+### Destruction
 
 Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
-`unlink` removes selected Sandbox repositories and their Links. `destroy` deletes
-one Sandbox without first removing individual repositories. Both leave the Git
-remotes and fetched branches on the Host. Destruction does not prompt.
+`destroy` deletes the whole Sandbox without prompting. It leaves Git remotes and
+fetched branches on the Host. It requires a readable selection and, if any
+repositories were selected, OpenShell phase `Ready`.
 
 Before fetching any branches, check every selected repository:
 
@@ -176,21 +181,14 @@ Before fetching any branches, check every selected repository:
 - The Host repository exists. A missing remote is allowed, but a remote named
   after the Sandbox must still point to the expected destination.
 
-Fetch all local branches from every selected Sandbox repository before removing
-any. Never stage, switch branches or commit on the Agent's behalf. If a check or
-fetch fails, all Sandbox repositories and Links remain intact. Earlier successful
-fetches remain on the Host. Removal itself is not transactional.
+Fetch all local branches from every selected Sandbox repository before deleting
+the Sandbox. Never stage, switch branches or commit on the Agent's behalf. If
+any check or fetch fails, keep the Sandbox and Host record intact. Earlier
+successful fetches remain on the Host. A missing or incomplete clone can block
+destruction; recover work manually before using `destroy --discard`.
 
-| Command | Requires OpenShell phase `Ready` | Requires readable list of Links | Fetches branches from |
-| --- | --- | --- | --- |
-| `unlink` | Yes | Yes | Selected repositories |
-| `unlink --discard` | Yes | Yes | None |
-| `destroy` | Only with Links | Yes | All linked repositories |
-| `destroy --discard` | No | No | None |
-
-`--discard` skips the checks above and the fetch. `unlink` still checks that the
-selected repositories are linked. If a Host repository has moved, pass its exact
-recorded common directory to `unlink --discard`.
+`destroy --discard` skips checks and fetching. It requires neither a readable
+selection nor a running Sandbox.
 
 These operations assume no concurrent writers. Fetching branches does not preserve
 ignored files, extra worktrees, tag-only commits or reflogs.
@@ -202,9 +200,9 @@ Tests: `test_lifecycle.py`, `test_cli.py`, `test_openshell.py`.
 - `describe` reads the spec, startup result and Kind nodes in one exec on a Ready
   Sandbox. A failed Podman query leaves nodes unknown and supersedes a previous
   ready message. On other phases `describe` runs nothing inside the Sandbox.
-- If the current Host repository is linked, `shell` starts at the root of its
-  Sandbox repository. Otherwise it starts in HOME. `ssh-config` prints
-  OpenShell's `Host` block.
+- If the current Host repository was selected, `shell` starts at the root of its
+  Sandbox repository. If the directory is missing, warn and start in HOME.
+  From elsewhere, start in HOME. `ssh-config` prints OpenShell's `Host` block.
 - `denials` reads the supervisor's rolling log buffer and can follow new events.
 
 ## Contracts and limits
@@ -214,12 +212,12 @@ Tests: `test_lifecycle.py`, `test_cli.py`, `test_openshell.py`.
 ```text
 Host repository                       Sandbox repository
 refs/heads/<branch> ─── push ───────► refs/remotes/host/<branch>
-refs/tags/* ─────────── link ───────► refs/tags/*
+refs/tags/* ─────────── clone ──────► refs/tags/*
 refs/remotes/NAME/* ◄── fetch ─────── refs/heads/*
 ```
 
 The Host remote is named after the Sandbox (`NAME`). OpenShell supplies the SSH
-alias. Link pushes tags for `git describe`. Before removal, zep-dev fetches from
+alias. Clone pushes tags for `git describe`. Before destruction, zep-dev fetches from
 the known Sandbox URL without importing tags or pruning previously fetched branches.
 
 ### Host files
@@ -227,11 +225,12 @@ the known Sandbox URL without importing tags or pruning previously fetched branc
 `SandboxHostPaths` locates each Sandbox's operational directory under
 `$XDG_STATE_HOME/zep-dev/sandboxes/NAME` (default state home `~/.local/state`).
 Refuse a symlink at that directory. Before creating a new Sandbox, remove any
-stale directory for that name and initialise an empty `repositories` file.
+stale directory for that name.
 
-- `repositories` records one absolute Git common directory per Link. Replace it
-  atomically after each successful link or removal. An empty file means no Links.
-  A missing file means the Links are unknown. `describe` reports the difference.
+- Write `repositories` atomically once, one absolute Git common directory per
+  selected Host repository. An empty file means none were selected. A missing
+  file means the selection is unknown. `describe` distinguishes these cases and
+  shows the selection even if some clones failed.
 - `ssh_config` holds OpenShell's `Host` block. Refresh it before use so changes
   to OpenShell's SSH configuration take effect.
 
@@ -250,15 +249,15 @@ stale directory for that name and initialise an empty `repositories` file.
 ## Creation flow
 
 ```
-create NAME [--link [PATH]]... [--enter]
+create NAME [--clone [PATH]]... [--enter]
   ensure_running       resolve the pinned tools, start or check the gateway
   preflight            resolve inputs and plan providers
-  initialise           initialise the empty list of Links on the Host
+  record               write the complete selection on the Host
   create_sandbox       missing providers, policy, image ID, environment and keeper
   wait_until_ready     OpenShell phase
   wait_for_vm_startup  keeper startup result
-  link                 resolve each path again, transfer, check out, record
-  shell                only if requested and all repositories were linked
+  clone                transfer each selected branch and tags, check out
+  shell                only if requested and all clones succeeded
 ```
 
 ## Module map
@@ -266,10 +265,10 @@ create NAME [--link [PATH]]... [--enter]
 | Module | Kind | Role |
 | --- | --- | --- |
 | `spec.py` | Configuration | Sandbox spec, layout, VM status; no I/O |
-| `lifecycle.py` | Workflow | Creation, checks and fetches before removal, command ordering |
+| `lifecycle.py` | Workflow | Creation, checks and fetches before destruction, command ordering |
 | `cli.py` | CLI | Parses arguments, prints results |
 | `host_files.py` | Integration | Private, atomic replacement of Host state and credentials |
-| `repositories.py` | Integration | Repository identity, Links, Git over SSH and checks before removal |
+| `repositories.py` | Integration | Repository selection, Git over SSH and checks before destruction |
 | `providers.py` | Integration | Provider profiles and credentials |
 | `sandbox_image.py`, `sandbox_policy.py`, `resources.py` | Integration | Local image contract, policy and packaged files |
 | `openshell.py`, `openshell_gateway.py` | Integration | OpenShell's CLI and formats; zep-dev's OpenShell gateway |
@@ -298,9 +297,9 @@ import lifecycle code. `spec.py` does no I/O and imports no other zep-dev module
 Use two disposable sibling clones, HCS and energy-workbench-server, a test Sandbox
 name and an otherwise idle test environment. Do not restart a shared gateway.
 
-1. Create with both links and `--enter`. Check the user, branch, commit, tags,
+1. Create with both repositories and `--enter`. Check the user, branch, commit, tags,
    working directory and both paths from the Sandbox and VM. Verify `shell` from
-   a linked repository and from elsewhere, and connect with VS Code over SSH.
+   a selected repository and from elsewhere, and connect with VS Code over SSH.
 2. Confirm GitHub fetch works and the read-only grant refuses publishing using a
    controlled test repository. Run `make integration-test` in the HCS
    Sandbox repository.
@@ -311,8 +310,8 @@ name and an otherwise idle test environment. Do not restart a shared gateway.
 4. Restart the test Sandbox with OpenShell. Check that Git, Podman and the Kind
    cluster are usable, not just that startup completed.
 5. Leave unfinished work in one Sandbox repository. Verify `destroy` refuses to
-   proceed and both repositories remain. Finish the work, unlink one and destroy
+   proceed and both repositories remain. Finish the work and destroy
    the Sandbox. Check both final commits on the Host and that the operational
    directory is gone.
 6. Recreate the same name, reuse its remote and verify SSH connects. Exercise
-   selected `unlink --discard` and stopped `destroy --discard` with disposable work.
+   `destroy --discard` on a stopped Sandbox with disposable work.

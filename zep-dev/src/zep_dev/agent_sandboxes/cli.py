@@ -45,9 +45,6 @@ def _complete_sandbox_name(
 existing_sandbox_argument = click.argument(
     "name", callback=_name, shell_complete=_complete_sandbox_name
 )
-repositories_argument = click.argument(
-    "repository_paths", nargs=-1, type=click.Path(path_type=Path)
-)
 
 
 def _progress(message: str) -> None:
@@ -62,13 +59,13 @@ def sandbox() -> None:
 @sandbox.command("create", help="Create a Sandbox")
 @click.argument("name", callback=_name)
 @click.option(
-    "--link",
-    "link_paths",
+    "--clone",
+    "clone_paths",
     multiple=True,
     is_flag=False,
     flag_value=".",
     type=click.Path(path_type=Path),
-    help="Link the committed branch and tags, not working-tree changes; repeatable."
+    help="Clone the current branch and tags, not working-tree changes; repeatable."
     " Without a value, the one containing the current directory",
 )
 @click.option(
@@ -92,52 +89,19 @@ def sandbox() -> None:
 )
 def create_command(
     name: SandboxName,
-    link_paths: tuple[Path, ...],
+    clone_paths: tuple[Path, ...],
     enter: bool,
     vm_memory: VmMemory,
     image: str,
 ) -> None:
     lifecycle.create(
         name,
-        link_paths,
+        clone_paths,
         vm_memory=vm_memory,
         image=image,
         enter=enter,
         progress=_progress,
     )
-
-
-@sandbox.command(
-    "link",
-    help="Create Sandbox repositories from the checked-out branches and tags,"
-    " not working-tree changes."
-    " Default: the repository containing the current directory",
-)
-@existing_sandbox_argument
-@repositories_argument
-def link_command(name: SandboxName, repository_paths: tuple[Path, ...]) -> None:
-    lifecycle.link(name, repository_paths or (Path("."),), _progress)
-
-
-@sandbox.command(
-    "unlink",
-    help="Fetch all local branches, then delete the selected Sandbox repositories."
-    " Each needs a clean working tree,"
-    " a checked-out branch and no stashes. Default: the repository containing the current"
-    " directory",
-)
-@existing_sandbox_argument
-@repositories_argument
-@click.option(
-    "--discard",
-    is_flag=True,
-    help="Skip checks for unfinished work and delete without fetching."
-    " Work held only in the selected Sandbox repositories is lost.",
-)
-def unlink_command(
-    name: SandboxName, repository_paths: tuple[Path, ...], discard: bool
-) -> None:
-    lifecycle.unlink(name, repository_paths or (Path("."),), _progress, discard=discard)
 
 
 @sandbox.command("list", help="Print the names of all Sandboxes")
@@ -154,8 +118,8 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="If the current Host repository is linked, open a login shell in its"
-    " Sandbox repository. Otherwise start in HOME.",
+    help="Open a login shell in the Sandbox repository for the current Host repository"
+    " if available. Otherwise start in HOME.",
 )
 @existing_sandbox_argument
 def shell_command(name: SandboxName) -> None:
@@ -181,7 +145,7 @@ def denials_command(name: SandboxName, follow: bool) -> None:
 
 @sandbox.command(
     "destroy",
-    help="Fetch all local branches from every linked repository, then delete the"
+    help="Fetch all local branches from every Sandbox repository, then delete the"
     " Sandbox and its VM. Each Sandbox repository needs a clean working tree,"
     " a checked-out branch and no stashes.",
 )

@@ -34,7 +34,7 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(
         sandbox,
         [
-            *("create", "hcs", "--link", "/a", "--link", "--enter"),
+            *("create", "hcs", "--clone", "/a", "--clone", "--enter"),
             "--vm-memory",
             "12Gi",
         ],
@@ -55,13 +55,16 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("arguments", "paths"),
     [
-        (["create", "hcs", "--link"], (Path("."),)),
-        (["create", "hcs", "--link", "--link", "../ewb"], (Path("."), Path("../ewb"))),
+        (["create", "hcs", "--clone"], (Path("."),)),
+        (
+            ["create", "hcs", "--clone", "--clone", "../ewb"],
+            (Path("."), Path("../ewb")),
+        ),
         (["create", "hcs"], ()),
     ],
     ids=["bare", "bare-then-path", "none"],
 )
-def test_a_bare_link_means_the_current_repository(
+def test_a_bare_clone_means_the_current_repository(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str], paths: tuple[Path, ...]
 ) -> None:
     calls: list[object] = []
@@ -75,26 +78,14 @@ def test_a_bare_link_means_the_current_repository(
     assert calls == [paths]
 
 
-@pytest.mark.parametrize("command", ["link", "unlink"])
-def test_link_and_unlink_default_to_the_current_repository(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
-    calls: list[object] = []
-    monkeypatch.setattr(
-        lifecycle, command, lambda name, paths, progress, **options: calls.append(paths)
-    )
-
-    result = CliRunner().invoke(sandbox, [command, "hcs"])
-
-    assert result.exit_code == 0, result.output
-    assert calls == [(Path("."),)]
-
-
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
         (["create", "Bad_Name"], "must be 1 to 19 lowercase letters"),
         (["create", "hcs", "--vm-memory", "8G"], "must be whole GiB"),
+        (["create", "hcs", "--link"], "No such option"),
+        (["link", "hcs"], "No such command"),
+        (["unlink", "hcs"], "No such command"),
         (["describe", "-a"], "No such option"),
     ],
 )
@@ -114,17 +105,3 @@ def test_ssh_config_prints_only_the_host_block(fake_openshell: FakeOpenShell) ->
     result = CliRunner().invoke(sandbox, ["ssh-config", "hcs"])
 
     assert result.output == "Host openshell-hcs.default\n    User sandbox\n"
-
-
-def test_unlink_discard_applies_to_the_requested_repositories(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[object] = []
-    monkeypatch.setattr(
-        lifecycle,
-        "unlink",
-        lambda name, paths, progress, discard: calls.append((paths, discard)),
-    )
-    result = CliRunner().invoke(sandbox, ["unlink", "hcs", "one", "two", "--discard"])
-    assert result.exit_code == 0
-    assert calls == [((Path("one"), Path("two")), True)]

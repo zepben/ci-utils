@@ -100,7 +100,7 @@ def fake_openshell(monkeypatch: pytest.MonkeyPatch) -> FakeOpenShell:
 def operational_paths(isolated_home: Path) -> SandboxHostPaths:
     """Sandbox hcs-auth's operational directory, holding OpenShell's SSH config for it."""
     paths = sandbox_host_paths(os.environ, SANDBOX)
-    repositories.initialise(paths)
+    paths.directory.mkdir(parents=True)
     paths.ssh_config.write_text(f"Host {ALIAS}\n    User sandbox\n")
     return paths
 

@@ -20,6 +20,7 @@ from zep_dev.agent_sandboxes import (
 from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
 from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS, NewProvider
+from zep_dev.agent_sandboxes.repositories import HostRepository
 from zep_dev.agent_sandboxes.spec import (
     REPOSITORIES_DIR,
     SANDBOX_HOME,
@@ -51,6 +52,7 @@ class CreationPlan:
     """The result of Preflight. Creation only consumes it."""
 
     spec: SandboxSpec
+    repositories: tuple[HostRepository, ...]
     providers: tuple[str, ...]
     missing_providers: tuple[NewProvider, ...]
     paths: SandboxHostPaths
@@ -64,30 +66,31 @@ def list_sandboxes() -> list[str]:
 
 def create(
     name: SandboxName,
-    link_paths: Sequence[Path],
+    clone_paths: Sequence[Path],
     *,
     vm_memory: VmMemory,
     image: str,
     enter: bool,
     progress: Progress,
 ) -> None:
-    """Create the Sandbox, then link each repository; a failed link keeps the Sandbox."""
+    """Create the Sandbox, then clone the repositories selected during Preflight."""
     gateway = openshell_gateway.ensure_running()
     plan = preflight(
         gateway,
         name,
-        link_paths,
+        clone_paths,
         vm_memory=vm_memory,
         image=image,
     )
     if plan.paths.directory.exists():
         progress(f"Removing the stale operational directory {plan.paths.directory}")
         shutil.rmtree(plan.paths.directory)
-    repositories.initialise(plan.paths)
+    # Even failed startup must leave a known selection, including when it is empty.
+    repositories.record(plan.paths, plan.repositories)
     create_sandbox(gateway, plan, progress)
-    if link_paths:
-        # Resolved again: link checks each repository as it is when the VM is ready.
-        _link(gateway, name, link_paths, progress)
+    if plan.repositories:
+        _clone_repositories(gateway, plan, progress)
+    progress(f"Sandbox {name} ready")
     if enter:
         _shell(gateway, name)
 
@@ -95,20 +98,14 @@ def create(
 def preflight(
     gateway: Gateway,
     name: SandboxName,
-    link_paths: Sequence[Path],
+    clone_paths: Sequence[Path],
     *,
     vm_memory: VmMemory,
     image: str,
 ) -> CreationPlan:
     """Resolve creation inputs after gateway startup; read credentials only for missing providers."""
     paths = _paths(name)
-    # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
-    names = [repositories.resolve(path).sandbox_repository_name for path in link_paths]
-    repeated = next((n for n in names if names.count(n) > 1), None)
-    if repeated is not None:
-        raise ZepDevError(
-            f"--link gives the Sandbox repository name {repeated} more than once"
-        )
+    selection = repositories.resolve_selection(clone_paths)
     spec = SandboxSpec(
         name=name,
         vm_memory=vm_memory,
@@ -123,6 +120,7 @@ def preflight(
     missing = {kind: name for kind, name in ours.items() if name not in existing}
     return CreationPlan(
         spec,
+        selection,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
         providers.new_providers(missing),
         paths,
@@ -158,7 +156,7 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
     progress("  waiting for the VM")
     match openshell.wait_for_vm_startup(gateway, name):
         case VmReady():
-            progress(f"Sandbox {name} ready")
+            return
         case VmFailed(reason):
             raise ZepDevError(
                 f"Sandbox {name}: {reason} failed; see {VM_LOG} in the Sandbox"
@@ -209,135 +207,80 @@ def _write_ssh_config(
     return block
 
 
-def _include_hint(paths: SandboxHostPaths, progress: Progress) -> None:
-    hint = repositories.include_hint(Path.home(), paths)
-    if hint is not None:
-        progress(hint)
-
-
-def _each(
-    progress: Progress, paths: Sequence[Path], action: Callable[[Path], None]
-) -> str:
-    """Run the action on each path, reporting each failure; the paths that failed, joined."""
+def _clone_repositories(
+    gateway: Gateway, plan: CreationPlan, progress: Progress
+) -> None:
+    name = plan.spec.name
+    _write_ssh_config(gateway, plan.paths, name)
     failed = []
-    for path in paths:
+    for repository in plan.repositories:
+        progress(f"  cloning {repository.sandbox_repository_name}")
         try:
-            action(path)
+            repositories.clone(plan.paths, name, repository)
         except ZepDevError as error:
             progress(f"  {error}")
-            failed.append(str(path))
-    return ", ".join(failed)
-
-
-def link(name: SandboxName, paths: Sequence[Path], progress: Progress) -> None:
-    gateway = openshell_gateway.ensure_running()
-    _require_ready(gateway, name)
-    _link(gateway, name, paths, progress)
-
-
-def _link(
-    gateway: Gateway, name: SandboxName, paths: Sequence[Path], progress: Progress
-) -> None:
-    host_paths = _paths(name)
-    _write_ssh_config(gateway, host_paths, name)
-    failed = _each(
-        progress,
-        paths,
-        lambda path: repositories.link(host_paths, name, repositories.resolve(path)),
-    )
-    _include_hint(host_paths, progress)
+            failed.append(repository.sandbox_repository_name)
+    if hint := repositories.include_hint(Path.home(), plan.paths):
+        progress(hint)
     if failed:
         raise ZepDevError(
-            f"Sandbox {name} is ready; not linked: {failed}."
-            f" Link a repository with: zep-dev sandbox link {name} <path>"
+            f"Sandbox {name}: failed to clone {', '.join(failed)}."
+            f" Inspect it with: zep-dev sandbox shell {name}."
+            " Incomplete clones can prevent destroy from fetching any branches."
+            " Recover your work before recreating the Sandbox."
         )
 
 
-def _fetch_before_removal(
+def _fetch_before_destruction(
     paths: SandboxHostPaths,
     name: SandboxName,
     selected: Sequence[Path],
     progress: Progress,
 ) -> None:
-    # Report every unfinished repository before the first fetch. Never remove a repository here:
-    # a later fetch may fail, and destroy only needs to delete the Sandbox itself.
-    failed = _each(
-        progress,
-        selected,
-        lambda common_dir: repositories.check_before_removal(paths, name, common_dir),
-    )
+    # Report every unfinished repository before the first fetch.
+    failed = []
+    for common_dir in selected:
+        try:
+            repositories.check_before_destruction(paths, name, common_dir)
+        except ZepDevError as error:
+            progress(f"  {error}")
+            failed.append(str(common_dir))
     if failed:
         raise ZepDevError(
-            f"Sandbox {name}: checks before removal failed for {failed}. No Sandbox repositories removed"
+            f"Sandbox {name}: checks before destruction failed for {', '.join(failed)}."
+            " The Sandbox was not deleted."
         )
     for common_dir in selected:
         progress(f"  fetching {common_dir}")
         repositories.fetch_branches(paths, name, common_dir)
 
 
-def unlink(
-    name: SandboxName,
-    paths: Sequence[Path],
-    progress: Progress,
-    *,
-    discard: bool = False,
-) -> None:
-    gateway = openshell_gateway.ensure_running()
-    _require_ready(gateway, name)
-    host_paths = _paths(name)
-    linked = repositories.linked(host_paths)
-    selected: list[Path] = []
-
-    def select(path: Path) -> None:
-        # A moved repository can still be discarded by its exact, recorded common dir.
-        common_dir = (
-            path if discard and path in linked else repositories.find_common_dir(path)
-        )
-        if common_dir is None:
-            raise ZepDevError(f"Repository {path}: it is not a git repository")
-        if common_dir not in linked:
-            raise ZepDevError(
-                f"Repository {common_dir}: it is not linked to Sandbox {name}"
-            )
-        if common_dir not in selected:
-            selected.append(common_dir)
-
-    failed = _each(progress, paths, select)
-    if failed:
-        raise ZepDevError(
-            f"Sandbox {name}: cannot unlink {failed}. No Sandbox repositories removed"
-        )
-    _write_ssh_config(gateway, host_paths, name)
-    if not discard:
-        _fetch_before_removal(host_paths, name, selected, progress)
-    for common_dir in selected:
-        repositories.remove_sandbox_repository(host_paths, common_dir)
-
-
 def describe(name: SandboxName) -> str:
     gateway = openshell_gateway.ensure_running()
     sandbox = _require(gateway, name)
     paths = _paths(name)
-    linked = repositories.linked(paths) if paths.repositories.is_file() else None
+    selected = repositories.recorded(paths) if paths.repositories.is_file() else None
     # Only when Ready: whether ssh-config answers for a stopped Sandbox is unconfirmed, and
     # describe must work there.
     if sandbox.phase != "Ready":
-        return format_description(sandbox, None, linked)
+        return format_description(sandbox, None, selected)
     _write_ssh_config(gateway, paths, name)
-    return format_description(sandbox, openshell.report(gateway, name), linked)
+    return format_description(sandbox, openshell.report(gateway, name), selected)
 
 
 def format_description(
     sandbox: OpenShellSandbox,
     report: SandboxReport | None,
-    linked: Sequence[Path] | None,
+    selected: Sequence[Path] | None,
 ) -> str:
     lines = [f"Sandbox:    {sandbox.name}", f"Phase:      {sandbox.phase}"]
-    links = [f"{_sandbox_repository_path(path)} from {path}" for path in linked or ()]
-    first, *rest = links or [
-        "unknown (missing repositories file)" if linked is None else "-"
+    entries = [
+        f"{_sandbox_repository_path(path)} from {path}" for path in selected or ()
     ]
-    lines += [f"Linked:     {first}", *(f"            {link}" for link in rest)]
+    first, *rest = entries or [
+        "unknown (missing repositories file)" if selected is None else "-"
+    ]
+    lines += [f"Selected:   {first}", *(f"            {entry}" for entry in rest)]
     if report is not None:
         spec = SandboxSpec.from_environment(
             sandbox_name(sandbox.name), report.environment
@@ -378,8 +321,7 @@ def _vm_text(status: VmStartupStatus) -> str:
 
 
 def shell(name: SandboxName) -> NoReturn:
-    """If the current Host repository is linked, open a shell in its Sandbox repository.
-    Otherwise start in HOME. Decide from Host state, never read back from the Sandbox."""
+    """Choose the preferred shell directory from Host state, never from the Sandbox."""
     gateway = openshell_gateway.ensure_running()
     _require_ready(gateway, name)
     _shell(gateway, name)
@@ -393,7 +335,7 @@ def _shell(gateway: Gateway, name: SandboxName) -> NoReturn:
         _sandbox_repository_path(common_dir)
         if common_dir is not None
         and paths.repositories.is_file()
-        and common_dir in repositories.linked(paths)
+        and common_dir in repositories.recorded(paths)
         else SANDBOX_HOME
     )
     arguments = openshell.shell_arguments(gateway, name, directory)
@@ -413,11 +355,11 @@ def denials(name: SandboxName, *, follow: bool) -> Iterator[str]:
 
 
 def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
-    """Fetch from every linked repository before deleting the Sandbox, unless explicitly discarded."""
+    """Fetch from every selected repository before deleting the Sandbox, unless explicitly discarded."""
     gateway = openshell_gateway.ensure_running()
     sandbox = _require(gateway, name)
     paths = _paths(name)
-    if not discard and (linked := repositories.linked(paths)):
+    if not discard and (selected := repositories.recorded(paths)):
         if sandbox.phase != "Ready":
             raise ZepDevError(
                 f"Sandbox {name} is {sandbox.phase}, not Ready; start it with: "
@@ -425,7 +367,7 @@ def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
                 f" or delete without fetching: zep-dev sandbox destroy {name} --discard"
             )
         _write_ssh_config(gateway, paths, name)
-        _fetch_before_removal(paths, name, linked, progress)
+        _fetch_before_destruction(paths, name, selected, progress)
     progress(f"Deleting Sandbox {name}")
     openshell.delete_sandbox(gateway, name)
     if paths.directory.exists():

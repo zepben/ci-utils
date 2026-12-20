@@ -278,11 +278,14 @@ def test_sandbox_in_error_is_not_waited_for(
         openshell.wait_until_ready(GATEWAY, SPEC.name)
 
 
-def test_shell_starts_a_login_shell_in_the_directory_it_is_given(
-    tmp_path: Path,
+@pytest.mark.parametrize("exists", [True, False], ids=["present", "missing"])
+def test_shell_starts_in_the_requested_directory_or_home_if_missing(
+    tmp_path: Path, exists: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     directory = tmp_path / "with space"
-    directory.mkdir()
+    if exists:
+        directory.mkdir()
     arguments = openshell.shell_arguments(
         GATEWAY, SPEC.name, SandboxPath(PurePosixPath(directory))
     )
@@ -294,7 +297,11 @@ def test_shell_starts_a_login_shell_in_the_directory_it_is_given(
         check=True,
     )
     assert "--tty" in arguments
-    assert result.stdout.strip() == str(directory)
+    assert result.stdout.strip() == str(directory if exists else tmp_path)
+    if exists:
+        assert result.stderr == ""
+    else:
+        assert f"{directory} is missing; starting in HOME" in result.stderr
 
 
 def test_report_reads_the_sandbox_environment_vm_startup_status_and_kind_nodes(

@@ -1,26 +1,22 @@
 import shlex
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.support.git import git, init_repository, refs
 from tests.support.openshell import ALIAS, SANDBOX, sandbox_environment
-from tests.support.replace import replace
 from zep_dev.agent_sandboxes import repositories
 from zep_dev.agent_sandboxes.repositories import HostRepository
 from zep_dev.agent_sandboxes.spec import SandboxHostPaths
 from zep_dev.errors import ZepDevError
 
-# The real function, for replace(): the sandbox_home fixture installs a fake under its name.
-RUN_IN_SANDBOX = repositories.run_in_sandbox
 PATHS = SandboxHostPaths(Path("/state/zep-dev/sandboxes/hcs-auth"))
 
 
-def link(paths: SandboxHostPaths, path: Path) -> HostRepository:
+def clone(paths: SandboxHostPaths, path: Path) -> HostRepository:
     repository = repositories.resolve(path)
-    repositories.link(paths, SANDBOX, repository)
+    repositories.clone(paths, SANDBOX, repository)
     return repository
 
 
@@ -113,10 +109,10 @@ def test_the_sandbox_url_is_stable_so_a_recreated_sandbox_reuses_its_remote() ->
 # repositories, with real git on both sides
 
 
-def test_link_gives_the_sandbox_repository_the_host_branch_tags_identity_and_origin(
+def test_clone_gives_the_sandbox_repository_the_host_branch_tags_identity_and_origin(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
 
     host_head = git("rev-parse", "HEAD", cwd=host_repository)
     assert in_sandbox(sandbox_home, "symbolic-ref", "--short", "HEAD") == "will-auth"
@@ -130,15 +126,12 @@ def test_link_gives_the_sandbox_repository_the_host_branch_tags_identity_and_ori
     assert in_sandbox(sandbox_home, "config", "remote.origin.url") == git(
         "remote", "get-url", "origin", cwd=host_repository
     )
-    assert repositories.linked(operational_paths) == [
-        (host_repository / ".git").resolve()
-    ]
 
 
 def test_the_sandbox_repository_branch_has_no_upstream(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
 
     assert (
         in_sandbox(sandbox_home, "for-each-ref", "--format=%(upstream)", "refs/heads")
@@ -149,7 +142,7 @@ def test_the_sandbox_repository_branch_has_no_upstream(
 def test_a_host_push_lands_only_in_the_sandboxs_host_refs_and_a_rebased_branch_needs_no_force(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
     agents = agent_commits(sandbox_home, "agent")
     before = refs(sandbox_repository(sandbox_home))
 
@@ -179,7 +172,7 @@ def test_a_host_push_lands_only_in_the_sandboxs_host_refs_and_a_rebased_branch_n
 def test_a_host_fetch_changes_only_the_sandboxs_remote_tracking_refs_and_brings_no_tag(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
     agents = agent_commits(sandbox_home, "agent")
     in_sandbox(sandbox_home, "tag", "-a", "agent-tag", "-m", "agent")
     in_sandbox(sandbox_home, "switch", "-q", "-c", "agent-branch")
@@ -198,72 +191,38 @@ def test_a_host_fetch_changes_only_the_sandboxs_remote_tracking_refs_and_brings_
     assert (host_repository / ".git/config").read_text() == config
 
 
-def _detached(repository: Path, other: Path) -> Path:
-    git("switch", "-q", "--detach", cwd=repository)
-    return repository
-
-
-def _without_email(repository: Path, other: Path) -> Path:
-    git("config", "--unset", "user.email", cwd=repository)
-    return repository
-
-
-def _second_worktree(repository: Path, other: Path) -> Path:
-    worktree = other / "hcs-feature"
-    git("worktree", "add", "-q", "-b", "feature", str(worktree), cwd=repository)
-    return worktree
-
-
-def _same_name(repository: Path, other: Path) -> Path:
-    clone = other / "hosting-capacity-service"
-    git("clone", "-q", str(repository), str(clone))
-    git("config", "user.name", "Will", cwd=clone)
-    git("config", "user.email", "will@example.org", cwd=clone)
-    return clone
-
-
-def _foreign_remote(repository: Path, other: Path) -> Path:
-    git("remote", "add", SANDBOX, "https://example.org/hcs.git", cwd=repository)
-    return repository
-
-
 @pytest.mark.parametrize(
-    ("linked_first", "prepare", "message"),
+    ("prepare", "message"),
     [
-        (False, _detached, "check out a branch first"),
-        (False, _without_email, "it has no user.email"),
-        (True, _second_worktree, "it is linked to Sandbox hcs-auth; push more with"),
-        (True, _same_name, "Sandbox repository name hosting-capacity-service is taken"),
-        (False, _foreign_remote, "remote hcs-auth is not this Sandbox's"),
+        (("switch", "-q", "--detach"), "check out a branch first"),
+        (("config", "--unset", "user.email"), "it has no user.email"),
+        (
+            ("remote", "add", SANDBOX, "https://example.org/hcs.git"),
+            "remote hcs-auth is not this Sandbox's",
+        ),
     ],
-    ids=["detached", "no-identity", "second-worktree", "name-taken", "foreign-remote"],
+    ids=["detached", "no-identity", "foreign-remote"],
 )
-def test_link_refuses_a_repository_it_cannot_link_and_changes_nothing(
+def test_invalid_clone_inputs_leave_host_refs_and_config_unchanged(
     operational_paths: SandboxHostPaths,
     sandbox_home: Path,
     host_repository: Path,
-    tmp_path: Path,
-    linked_first: bool,
-    prepare: Callable[[Path, Path], Path],
+    prepare: tuple[str, ...],
     message: str,
 ) -> None:
-    if linked_first:
-        link(operational_paths, host_repository)
-    path = prepare(host_repository, tmp_path / "other")
+    git(*prepare, cwd=host_repository)
     before = (refs(host_repository), (host_repository / ".git/config").read_text())
-    links_before = repositories.linked(operational_paths)
 
     with pytest.raises(ZepDevError, match=message):
-        link(operational_paths, path)
+        clone(operational_paths, host_repository)
 
     assert (
         refs(host_repository),
         (host_repository / ".git/config").read_text(),
     ) == before
-    assert repositories.linked(operational_paths) == links_before
 
 
-def test_link_refuses_a_sandbox_repository_name_containing_spaces(
+def test_resolve_refuses_a_sandbox_repository_name_containing_spaces(
     isolated_home: Path,
 ) -> None:
     repository = init_repository(isolated_home / "git" / "my hcs")
@@ -278,50 +237,16 @@ def test_a_directory_outside_a_working_tree_is_refused(isolated_home: Path) -> N
         repositories.resolve(isolated_home)
 
 
-def test_link_rerun_after_a_partial_failure_finishes_it(
-    operational_paths: SandboxHostPaths,
-    sandbox_home: Path,
-    host_repository: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    local = repositories.run_in_sandbox
-
-    def checkout_fails(
-        paths: SandboxHostPaths, alias: str, script: str, *args: str
-    ) -> str:
-        if "show-ref" in script:
-            raise subprocess.CalledProcessError(1, "sh", stderr="switch failed")
-        return local(paths, alias, script, *args)
-
-    replace(monkeypatch, RUN_IN_SANDBOX)(checkout_fails)
-    with pytest.raises(
-        ZepDevError,
-        match="Sandbox repository hosting-capacity-service: checking out will-auth failed",
-    ):
-        link(operational_paths, host_repository)
-    assert repositories.linked(operational_paths) == []
-
-    replace(monkeypatch, RUN_IN_SANDBOX)(local)
-    link(operational_paths, host_repository)
-
-    assert in_sandbox(sandbox_home, "rev-parse", "HEAD") == git(
-        "rev-parse", "HEAD", cwd=host_repository
-    )
-    assert repositories.linked(operational_paths) == [
-        (host_repository / ".git").resolve()
-    ]
-
-
-def test_link_after_unlink_reuses_the_remote_and_keeps_its_fetched_refs(
+def test_a_recreated_sandbox_reuses_the_remote_and_keeps_its_fetched_refs(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    repository = link(operational_paths, host_repository)
+    repository = clone(operational_paths, host_repository)
     agents = agent_commits(sandbox_home, "agent")
     repositories.fetch_branches(operational_paths, SANDBOX, repository.common_dir)
-    repositories.remove_sandbox_repository(operational_paths, repository.common_dir)
+    (sandbox_home / "git").rename(sandbox_home / "previous-sandbox")
     config = (host_repository / ".git/config").read_text()
 
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
 
     assert (host_repository / ".git/config").read_text() == config
     assert refs(host_repository)[f"refs/remotes/{SANDBOX}/will-auth"] == agents
@@ -333,13 +258,13 @@ def test_link_after_unlink_reuses_the_remote_and_keeps_its_fetched_refs(
 @pytest.mark.parametrize(
     "state", ["staged", "unstaged", "untracked", "detached", "stash", "broken-index"]
 )
-def test_unfinished_or_unreadable_work_blocks_removal_without_creating_a_commit(
+def test_unfinished_or_unreadable_work_blocks_destruction_without_creating_a_commit(
     operational_paths: SandboxHostPaths,
     sandbox_home: Path,
     host_repository: Path,
     state: str,
 ) -> None:
-    repository = link(operational_paths, host_repository)
+    repository = clone(operational_paths, host_repository)
     tree = sandbox_repository(sandbox_home)
     if state == "untracked":
         (tree / "new.py").write_text("new")
@@ -360,7 +285,7 @@ def test_unfinished_or_unreadable_work_blocks_removal_without_creating_a_commit(
         ZepDevError,
         match="Sandbox repository hosting-capacity-service: checking for unfinished work failed",
     ):
-        repositories.check_before_removal(
+        repositories.check_before_destruction(
             operational_paths, SANDBOX, repository.common_dir
         )
     assert refs(tree) == before
@@ -373,7 +298,7 @@ def test_only_branches_are_fetched_even_without_the_original_remote_configuratio
     host_repository: Path,
     remote: str,
 ) -> None:
-    repository = link(operational_paths, host_repository)
+    repository = clone(operational_paths, host_repository)
     if remote == "missing":
         git("remote", "remove", SANDBOX, cwd=host_repository)
     else:
@@ -390,7 +315,9 @@ def test_only_branches_are_fetched_even_without_the_original_remote_configuratio
     (sandbox_repository(sandbox_home) / ".git/info/exclude").write_text("ignored\n")
     (sandbox_repository(sandbox_home) / "ignored").touch()
     before = refs(host_repository)
-    repositories.check_before_removal(operational_paths, SANDBOX, repository.common_dir)
+    repositories.check_before_destruction(
+        operational_paths, SANDBOX, repository.common_dir
+    )
     repositories.fetch_branches(operational_paths, SANDBOX, repository.common_dir)
     assert refs(host_repository) == before | {
         f"refs/remotes/{SANDBOX}/will-auth": first,
@@ -399,13 +326,13 @@ def test_only_branches_are_fetched_even_without_the_original_remote_configuratio
     assert (sandbox_repository(sandbox_home) / "ignored").exists()
 
 
-def test_a_repurposed_remote_blocks_removal(
+def test_a_repurposed_remote_blocks_destruction(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    repository = link(operational_paths, host_repository)
+    repository = clone(operational_paths, host_repository)
     git("remote", "set-url", SANDBOX, "https://example.org/other", cwd=host_repository)
     with pytest.raises(ZepDevError, match="not this Sandbox"):
-        repositories.check_before_removal(
+        repositories.check_before_destruction(
             operational_paths, SANDBOX, repository.common_dir
         )
 
@@ -425,7 +352,7 @@ def test_origin_credentials_are_neither_copied_nor_reported(
 def test_the_sandboxs_github_origin_resolves_to_https(
     operational_paths: SandboxHostPaths, sandbox_home: Path, host_repository: Path
 ) -> None:
-    link(operational_paths, host_repository)
+    clone(operational_paths, host_repository)
 
     assert (
         in_sandbox(sandbox_home, "ls-remote", "--get-url", "origin")
@@ -470,9 +397,9 @@ def test_the_include_hint_is_given_until_ssh_config_includes_the_sandboxes(
         "/srv/hcs/.git\n/other/hcs/.git",
     ],
 )
-def test_each_link_must_identify_a_distinct_sandbox_repository(
+def test_each_recorded_path_must_identify_a_distinct_sandbox_repository(
     operational_paths: SandboxHostPaths, entry: str
 ) -> None:
     operational_paths.repositories.write_text(entry + "\n")
     with pytest.raises(ZepDevError):
-        repositories.linked(operational_paths)
+        repositories.recorded(operational_paths)

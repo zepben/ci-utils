@@ -1,15 +1,16 @@
-"""Links between Host repositories and Sandbox repositories.
+"""Clone Host repositories into a Sandbox and recover the Agent's commits.
 
 Content crosses only through Git's transport, over OpenShell's SSH (gitsecurityboundary(7)):
 Host Git never runs in a repository the Sandbox can write. The Host pushes to refs/remotes/host/*
 and refs/tags/* in the Sandbox repository and fetches into refs/remotes/NAME/* on the Host.
-The list of linked repositories is Host state, never read back from the Sandbox.
+The repository selection is Host state, never read back from the Sandbox.
 """
 
 import os
 import re
 import shlex
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,21 +29,20 @@ _REPOSITORY_NAME = re.compile(r"[A-Za-z0-9._-]+")
 _HOST_PUSH = "+refs/heads/*:refs/remotes/host/*"
 _TAGS = "refs/tags/*:refs/tags/*"
 
-# $1 name, $2 user.name, $3 user.email, $4 the Host repository's origin URL or empty. Every step can be rerun.
+# $1 name, $2 user.name, $3 user.email, $4 the Host repository's origin URL or empty.
 _INIT = """
+mkdir -p ~/git && mkdir ~/git/"$1" &&
 git init -q ~/git/"$1" &&
 git -C ~/git/"$1" config user.name "$2" &&
 git -C ~/git/"$1" config user.email "$3" &&
-{ [ -z "$4" ] || git -C ~/git/"$1" remote get-url origin >/dev/null 2>&1 || git -C ~/git/"$1" remote add origin "$4"; }
+{ [ -z "$4" ] || git -C ~/git/"$1" remote add origin "$4"; }
 """
 # $1 name, $2 branch. No upstream: refs/remotes/host/* changes only when the Developer pushes.
 _CHECKOUT = """
-cd ~/git/"$1" &&
-if git show-ref -q --verify "refs/heads/$2"; then git switch -q "$2"
-else git switch -q --no-track -c "$2" "refs/remotes/host/$2"; fi
+git -C ~/git/"$1" switch -q --no-track -c "$2" "refs/remotes/host/$2"
 """
 # Check without refreshing the index. A failed check must never look like an empty result.
-_CHECK_BEFORE_REMOVAL = """
+_CHECK_BEFORE_DESTRUCTION = """
 cd ~/git/"$1" || exit
 refuse() { echo "$1" >&2; exit 1; }
 git symbolic-ref -q HEAD >/dev/null || refuse "HEAD is detached or unreadable; check out a branch"
@@ -52,15 +52,11 @@ changes=$(git --no-optional-locks status --porcelain --untracked-files=normal) |
 stashes=$(git stash list -1 --format=%H) || exit
 [ -z "$stashes" ] || refuse "outstanding stash; resolve it first"
 """
-# $1 name.
-_DELETE = """
-rm -rf ~/git/"$1"
-"""
 
 
 @dataclass(frozen=True)
 class HostRepository:
-    """A Host repository resolved and validated for linking."""
+    """A Host repository resolved and validated for cloning."""
 
     common_dir: Path
     """Absolute and resolved: the repository's identity, shared by all its worktrees."""
@@ -113,14 +109,14 @@ def ssh_alias(block: str) -> str:
 
 
 def sandbox_repository_name(common_dir: Path) -> str:
-    """Named after the main worktree, whichever worktree is linked, so relative paths between
+    """Named after the main worktree, whichever worktree is selected, so relative paths between
     sibling repositories such as ../energy-workbench-server hold in the Sandbox."""
     name = (
         common_dir.parent.name
         if common_dir.name == ".git"
         else common_dir.name.removesuffix(".git")
     )
-    # This must name one child of ~/git, including when read back from the list of Links on the Host.
+    # This must name one child of ~/git, including when read back from the repository selection on the Host.
     if not _REPOSITORY_NAME.fullmatch(name) or name in {".", ".."}:
         raise ZepDevError(
             f"Repository {common_dir}: its Sandbox repository name {name!r} must be letters, digits,"
@@ -185,7 +181,7 @@ def find_common_dir(path: Path) -> Path | None:
 
 
 def resolve(path: Path) -> HostRepository:
-    """The repository containing path, if link can push it: a working tree on a branch, with an identity."""
+    """Resolve a working tree with a Git identity and a checked-out branch with a commit."""
     # --show-toplevel fails in a bare repository too.
     located = _git(
         "-C",
@@ -209,6 +205,9 @@ def resolve(path: Path) -> HostRepository:
         raise ZepDevError(
             f"Repository {path}: its HEAD is detached; check out a branch first"
         )
+    # An unborn branch has a name but cannot be pushed. Refuse it before provisioning.
+    if _git("-C", str(path), "rev-parse", "--verify", "HEAD").returncode != 0:
+        raise ZepDevError(f"Repository {path}: the selected branch has no commit")
     origin = _git("-C", str(path), "remote", "get-url", "origin")
     url = origin.stdout.strip() if origin.returncode == 0 else None
     if (
@@ -217,7 +216,7 @@ def resolve(path: Path) -> HostRepository:
         and "@" in urlsplit(url).netloc
     ):
         raise ZepDevError(
-            f"Repository {path}: remove credentials from its HTTP origin before linking"
+            f"Repository {path}: remove credentials from its HTTP origin before cloning"
         )
     return HostRepository(
         common_dir=common_dir,
@@ -229,29 +228,43 @@ def resolve(path: Path) -> HostRepository:
     )
 
 
-def initialise(paths: SandboxHostPaths) -> None:
-    paths.directory.mkdir(parents=True)
-    _write_links(paths, [])
+def resolve_selection(paths: Sequence[Path]) -> tuple[HostRepository, ...]:
+    # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
+    selection = []
+    names: set[str] = set()
+    for path in paths:
+        repository = resolve(path)
+        name = repository.sandbox_repository_name
+        if name in names:
+            raise ZepDevError(
+                f"--clone gives the Sandbox repository name {name} more than once"
+            )
+        names.add(name)
+        selection.append(repository)
+    return tuple(selection)
 
 
-def linked(paths: SandboxHostPaths) -> list[Path]:
-    """Return the common directories of linked Host repositories. A missing file is not an empty list."""
+def record(paths: SandboxHostPaths, selection: Sequence[HostRepository]) -> None:
+    """Record every recovery destination before the first clone, including any that fail."""
+    paths.directory.mkdir(parents=True, exist_ok=True)
+    write_private_file(
+        paths.repositories,
+        "".join(f"{repo.common_dir}\n" for repo in selection).encode(),
+    )
+
+
+def recorded(paths: SandboxHostPaths) -> tuple[Path, ...]:
+    """The Host's selection. A missing file is not an empty selection."""
     try:
         contents = paths.repositories.read_text()
     except OSError as error:
-        raise ZepDevError(f"Cannot read linked repositories: {error}") from None
-    common_dirs = [Path(line) for line in contents.splitlines()]
+        raise ZepDevError(f"Cannot read recorded repositories: {error}") from None
+    common_dirs = tuple(Path(line) for line in contents.splitlines())
     if any(not path.is_absolute() or ".." in path.parts for path in common_dirs):
-        raise ZepDevError(f"Invalid linked repository path in {paths.repositories}")
+        raise ZepDevError(f"Invalid recorded repository path in {paths.repositories}")
     if len({sandbox_repository_name(path) for path in common_dirs}) != len(common_dirs):
         raise ZepDevError(f"Duplicate Sandbox repository name in {paths.repositories}")
     return common_dirs
-
-
-def _write_links(paths: SandboxHostPaths, common_dirs: list[Path]) -> None:
-    write_private_file(
-        paths.repositories, "".join(f"{path}\n" for path in common_dirs).encode()
-    )
 
 
 def _has_sandbox_remote(common_dir: Path, sandbox: SandboxName, alias: str) -> bool:
@@ -276,23 +289,6 @@ def _has_sandbox_remote(common_dir: Path, sandbox: SandboxName, alias: str) -> b
     return True
 
 
-def _check_linkable(
-    linked: list[Path], sandbox: SandboxName, repository: HostRepository
-) -> None:
-    if repository.common_dir in linked:
-        raise ZepDevError(
-            f"Repository {repository.common_dir}: it is linked to Sandbox {sandbox};"
-            f" push more with: git push {sandbox} <branch>"
-        )
-    name = repository.sandbox_repository_name
-    for other in linked:
-        if sandbox_repository_name(other) == name:
-            raise ZepDevError(
-                f"Cannot link {repository.common_dir} to Sandbox {sandbox}: "
-                f"Sandbox repository name {name} is taken by {other}"
-            )
-
-
 def _in_sandbox(
     paths: SandboxHostPaths, alias: str, what: str, script: str, *args: str
 ) -> None:
@@ -303,17 +299,11 @@ def _in_sandbox(
         raise ZepDevError(f"{what} failed: {message}") from None
 
 
-def link(
+def clone(
     paths: SandboxHostPaths, sandbox: SandboxName, repository: HostRepository
 ) -> None:
-    """Create the Sandbox repository on the Developer's branch.
-
-    Every step can be rerun, so a link that failed partway is finished by running it again;
-    record the Link last.
-    """
+    """Create the Sandbox repository on the branch selected during Preflight."""
     alias = ssh_alias(paths.ssh_config.read_text())
-    common_dirs = linked(paths)
-    _check_linkable(common_dirs, sandbox, repository)
     has_remote = _has_sandbox_remote(repository.common_dir, sandbox, alias)
     label = f"Repository {repository.common_dir}"
     git_dir = f"--git-dir={repository.common_dir}"
@@ -374,10 +364,9 @@ def link(
         repository.sandbox_repository_name,
         repository.branch,
     )
-    _write_links(paths, [*common_dirs, repository.common_dir])
 
 
-def check_before_removal(
+def check_before_destruction(
     paths: SandboxHostPaths, sandbox: SandboxName, common_dir: Path
 ) -> None:
     """Verify the Host fetch destination and check the Sandbox repository for unfinished work."""
@@ -390,7 +379,7 @@ def check_before_removal(
         paths,
         alias,
         f"Sandbox repository {name}: checking for unfinished work",
-        _CHECK_BEFORE_REMOVAL,
+        _CHECK_BEFORE_DESTRUCTION,
         name,
     )
 
@@ -414,13 +403,3 @@ def fetch_branches(
         env=ssh_environment(paths),
         capture=False,
     )
-
-
-def remove_sandbox_repository(paths: SandboxHostPaths, common_dir: Path) -> None:
-    """Delete the Sandbox repository and remove its Link."""
-    common_dirs = linked(paths)
-    common_dirs.remove(common_dir)
-    alias = ssh_alias(paths.ssh_config.read_text())
-    name = sandbox_repository_name(common_dir)
-    _in_sandbox(paths, alias, f"Sandbox repository {name}: deletion", _DELETE, name)
-    _write_links(paths, common_dirs)

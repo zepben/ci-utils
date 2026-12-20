@@ -62,7 +62,7 @@ expressions, set both variables directly.
 
 zep-dev no longer reads `~/.config/zep-dev/credentials/`.
 
-Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. Linking limits the initial checkout, not provider access.
+Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. The repository selection limits the initial checkouts, not provider access.
 
 Destroying a Sandbox does not remove its providers. To replace a credential, first retire
 Sandboxes using that shared provider. Run `openshell -g zep-dev provider list`, then

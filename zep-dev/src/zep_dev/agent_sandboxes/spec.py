@@ -89,7 +89,7 @@ class SandboxHostPaths:
 
     @property
     def repositories(self) -> Path:
-        """The linked repositories: one absolute git common dir per line."""
+        """The creation-time selection: one absolute Git common directory per line."""
         return self.directory / "repositories"
 
 

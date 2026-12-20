@@ -374,7 +374,15 @@ def report(gateway: Gateway, name: SandboxName) -> SandboxReport:
     return SandboxReport(environment, vm, nodes)
 
 
-_SHELL = 'cd "$1" && exec /bin/bash -l'
+_SHELL = """
+if [ -d "$1" ]; then
+    cd "$1" || exit 1
+else
+    echo "Sandbox directory $1 is missing; starting in HOME" >&2
+    cd "$HOME" || exit 1
+fi
+exec /bin/bash -l
+"""
 
 
 def shell_arguments(

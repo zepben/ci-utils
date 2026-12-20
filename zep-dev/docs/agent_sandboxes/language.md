@@ -11,7 +11,7 @@ belong to this context. Keep OpenShell's terms distinct from our own.
 | **Developer** | The person who manages Sandboxes, grants access and reviews and publishes the Agent's work. | `zep-dev sandbox` |
 | **Agent** | A program acting for a language model. It edits, tests and commits inside a Sandbox. | Claude Code, opencode |
 | **Host** | The environment where the Developer runs zep-dev and Git outside the Sandbox. | dev-env, distinct from the Podman host in [setup](setup.md#host) |
-| **Sandbox** | A named, isolated environment in which an Agent works, with a private VM and zero or more Sandbox repositories. | `SandboxName`, one OpenShell sandbox on zep-dev's gateway |
+| **Sandbox** | A named, isolated environment in which an Agent works, with a private VM and zero or more Clones and Binds. | `SandboxName`, one OpenShell sandbox on zep-dev's gateway |
 
 Lowercase “sandbox” on its own means sandboxing in general (seccomp, Landlock,
 virtiofsd's `--sandbox` flag), never a Sandbox.
@@ -22,8 +22,9 @@ virtiofsd's `--sandbox` flag), never a Sandbox.
 | --- | --- | --- |
 | **Host repository** | A Git repository on the Host. Its resolved Git common directory identifies it across all its worktrees. | `HostRepository.common_dir`, `repositories.find_common_dir` |
 | **Sandbox repository** | An independent Git repository inside a Sandbox, with its own branches, index and working tree. | `~/git/<name>`, `repositories.sandbox_repository_name` |
-| **Repository selection** | The Host repositories the Developer selects at creation. The selection is fixed for the lifetime of the Sandbox. | `CreationPlan.repositories`, `SandboxHostPaths.repositories`, `repositories.recorded` |
+| **Repository selection** | The Host repositories the Developer selects at creation and whether to clone or bind each. The selection is fixed for the lifetime of the Sandbox. | `CreationPlan.clones`, `CreationPlan.binds`, `RepositorySelection`, `repositories.recorded` |
 | **Clone** | Create an independent Sandbox repository from the selected Host branch and tags, without working-tree changes. | `repositories.clone`, `sandbox create --clone` |
+| **Bind** | Mount a specific Host working tree read-write in the Sandbox, including `.git`. It remains a Host working tree, not an independent Sandbox repository. | `Bind`, `repositories.resolve_bind`, `sandbox create --bind` |
 
 Git terms retain their Git meanings, including worktree, common directory, branch,
 remote, remote-tracking ref, refspec, push and fetch. Destroying a Sandbox leaves its Git remote

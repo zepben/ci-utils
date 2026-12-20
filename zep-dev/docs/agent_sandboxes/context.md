@@ -8,11 +8,9 @@ Tests: `tests/agent_sandboxes/`.
 ## Purpose
 
 Give an Agent an isolated environment in which it can edit code, commit changes,
-build images and run integration tests without access to the Developer's working
-trees or the Host's Podman socket.
-
-The Developer selects Host repositories at creation, fetches the Agent's commits
-for review and decides what to publish.
+build images and run integration tests without access to the Host's Podman socket.
+The Developer chooses at creation whether to give the Agent an independent
+Clone or direct write access to a Host working tree through a Bind.
 
 Agents manage Environments with ordinary zep-dev commands inside a Sandbox. This
 context does not manage those Environments, build the Sandbox image, configure the
@@ -25,7 +23,8 @@ Developer's Agent providers or install the Podman host's KVM CDI specification.
 | Sandbox existence and phase | OpenShell gateway | OpenShell sandbox lifecycle operations |
 | Sandbox spec | Name on the gateway, image and VM memory in the Sandbox environment | Fixed at creation |
 | Repository selection | Sandbox's operational directory on the Host | Fixed at creation; destruction removes the directory |
-| Agent's branches and working tree | Sandbox repository | Git and filesystem operations inside the Sandbox |
+| Cloned branches and working tree | Sandbox repository | Git and filesystem operations inside the Sandbox |
+| Bound branches and working tree | Host repository | Git and filesystem operations on either side |
 | Fetched branches | Remote-tracking refs in the Host repository | Git fetch; the refs survive destruction |
 | VM startup result | Status file in the Sandbox | VM keeper at each start |
 | Provider credentials | OpenShell gateway | Provider management, independent of any one Sandbox |
@@ -40,7 +39,7 @@ Upstream and downstream describe contract direction, as in the
 | OpenShell v0.1.12: CLI, gateway, Podman driver, supervisor | Upstream | We conform to its CLI, its JSON and YAML formats and its terms, at one pinned version. `openshell.py` and `openshell_gateway.py` translate between the Sandbox model and OpenShell. |
 | Podman, podman machine, QEMU, KVM, gvproxy, virtiofsd | Upstream | Used inside the Sandbox by the VM keeper. |
 | [Sandbox image](../../../sandbox-image/Containerfile) | Upstream | Provides the `dev` user, Agents, toolchain, VM disk and QEMU wrapper. |
-| Git and SSH | Upstream | Transfer commits over OpenShell SSH, never through a writable Host mount. |
+| Git and SSH | Upstream | Transfer commits for Clones over OpenShell SSH. Binds need no Git transfer. |
 | GitHub and Nexus | Upstream | Read through the corresponding OpenShell provider profiles. |
 | Agents, harness | Downstream | Run inside a Sandbox and rely on its environment: `CONTAINER_HOST` for the VM's Podman, `KIND_EXPERIMENTAL_PROVIDER=podman`. |
 | The Developer's SSH client, VS Code Remote-SSH | Downstream | Consume the `ssh-config` block. |
@@ -54,14 +53,17 @@ Upstream and downstream describe contract direction, as in the
 
 Treat everything running inside the Sandbox, including the VM, as untrusted by the Host.
 
-- Never mount a Host repository into a Sandbox or run Host Git in a repository
-  writable by the Agent. Transfer commits over Git's SSH transport.
-- Use the Host’s records to determine which repositories were selected and where
-  to fetch their branches. The Agent cannot choose a Host destination.
+- Only an explicit Bind grants write access to a Host working tree. It includes
+  `.git`, hooks, configuration, ignored files and uncommitted work. The Developer
+  trusts the Agent with that repository, including code the Host may later run.
+- For Clones, transfer commits over Git's SSH transport. Use the Host's records
+  to determine where to fetch branches, never paths supplied by the Agent.
+  Refuse Binds overlapping zep-dev state, selected Clone Git common directories
+  or other Binds.
 - Run builds and Kind clusters using the VM's Podman, never the Host's Podman socket.
 - VM traffic leaves through the OpenShell sandbox, so the Sandbox policy applies
   to it too. OpenShell substitutes provider credentials at allowed endpoints.
-  Cloning a repository does not restrict provider access to that repository.
+  Repository selection does not restrict provider access.
 
 See `test_repositories.py`, `test_openshell.py`, `test_sandbox_policy.py` and the
 [workstation checks](#workstation-acceptance-checks).
@@ -74,13 +76,17 @@ Tests: `test_sandbox_image.py`, `test_spec.py`,
 - `sandbox_image.resolve` checks the local image contract label and records the
   immutable ID. OpenShell runs that ID. `spec.py` and the Containerfile agree on
   uid 1000, `/home/dev`, the runtime directory and the VM disk environment variable.
+  Image contract 2 requires `~/git` owned by `dev` before Podman creates Bind
+  destinations, or the parent is root-owned and sibling Clones fail.
 - The Containerfile pins the x86-64 QEMU disk by digest. Keep the disk compatible
   with the Podman minor version in Fedora. The QEMU wrapper uses the VM memory
   tmpfs because OpenShell blocks `memfd_create`. `VmMemory` sizes the guest,
   tmpfs and outer Sandbox limit separately.
 - The VM keeper is the Sandbox's main process. It initialises the VM once from
   the baked disk. The VM shares the Sandbox's `~/git` and `~/.config/containers`,
-  so it sees Sandbox repositories cloned after startup. Neither path is on the Host.
+  so it sees both Binds and Sandbox repositories cloned after startup. On every
+  boot the keeper traverses each Bind in the guest to activate the lazy virtiofs
+  submount before Kind or other containers mount the parent directory.
 - At each start the keeper refreshes proxy trust and placeholder files, starts the
   VM, configures guest trust, attempts to bound guest writeback, then lists and
   starts Kind nodes. Failed discovery is not an empty list. On startup failure the
@@ -109,6 +115,9 @@ Tests: `test_openshell_gateway.py`, `test_openshell.py`.
   checked hashes, and configures, registers and starts the gateway if nothing answers
   on its port. The gateway is started in a session of its own and outlives the
   command.
+- The Podman driver permits bind mounts. Each Bind uses shared SELinux labelling
+  so another Sandbox can use the same working tree. Driver configuration changes
+  take effect at the next gateway start, not by restarting a running gateway.
 - A running OpenShell gateway of another version is refused, with the pid zep-dev
   recorded when it started it, if that process still runs.
 - After registration, gateway commands use `Gateway.command()`: the pinned binary, then
@@ -145,7 +154,7 @@ Tests: `test_providers.py`, `test_openshell_gateway.py`,
   the Sandbox ready only after all clones succeed. If any fail, report the
   failures, keep the Sandbox for recovery and skip `--enter`.
 
-### Repository selection and cloning
+### Repository selection, cloning and binding
 
 Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
@@ -153,13 +162,19 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
   is fixed for the lifetime of the Sandbox. Changing it requires a new Sandbox.
   The Developer and Agent can still exchange commits and create branches.
   Repositories the Agent creates independently are not part of automatic recovery.
-- Preflight resolves each selected worktree once. It supplies the branch name and
-  Git identity. Its resolved Git common directory identifies the Host repository
-  across all worktrees. Refuse a detached HEAD, a branch without a commit or
-  HTTP(S) origin userinfo, without printing the URL.
+- Preflight requires the requested path to lie inside the working tree Git reports.
+  Host Git commands ignore inherited [repository-local variables](https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---local-env-vars)
+  so the caller's repository cannot override the selection. For both modes refuse
+  HTTP(S) userinfo in the first fetch URL for `origin` without printing the URL.
+- A Clone requires a Git identity and a checked-out branch with a commit. The
+  resolved Git common directory identifies the repository across worktrees.
+- A Bind requires an ordinary working tree with its own `.git` directory, not a
+  symlink or a linked worktree. No branch, commit or Git identity is required.
+  The Podman host must see the same directory at the resolved source path.
 - `repositories.sandbox_repository_name` derives the Sandbox repository name from the
   main worktree or bare repository, preserving relative paths between siblings.
-  Refuse duplicate names, including two worktrees of the same Host repository.
+  Binds use the working tree name under the same `~/git` directory. Refuse
+  duplicate names across both modes, including two worktrees of one repository.
 - Clone pushes the selected branch's tip at transfer time and the tags, not
   working-tree changes. Switching the Host worktree during VM startup does not
   change the selected branch. The Sandbox repository checks out its own branch
@@ -171,10 +186,11 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
 `destroy` deletes the whole Sandbox without prompting. It leaves Git remotes and
-fetched branches on the Host. It requires a readable selection and, if any
-repositories were selected, OpenShell phase `Ready`.
+fetched branches on the Host. It requires a readable selection and, only for
+Clones, OpenShell phase `Ready`. Binds require no checks or fetching. Deleting
+the Sandbox removes the mounts, not the Host files or any changes to them.
 
-Before fetching any branches, check every selected repository:
+Before fetching any branches, check every Clone:
 
 - The Sandbox repository has a checked-out branch with a commit, a clean index
   and working tree (including non-ignored untracked files), and no stashes.
@@ -200,8 +216,8 @@ Tests: `test_lifecycle.py`, `test_cli.py`, `test_openshell.py`.
 - `describe` reads the spec, startup result and Kind nodes in one exec on a Ready
   Sandbox. A failed Podman query leaves nodes unknown and supersedes a previous
   ready message. On other phases `describe` runs nothing inside the Sandbox.
-- If the current Host repository was selected, `shell` starts at the root of its
-  Sandbox repository. If the directory is missing, warn and start in HOME.
+- `shell` enters the Bind for a path inside its specific Host working tree,
+  or the Clone matching the Host Git common directory. If the directory is missing, warn and start in HOME.
   From elsewhere, start in HOME. `ssh-config` prints OpenShell's `Host` block.
 - `denials` reads the supervisor's rolling log buffer and can follow new events.
 
@@ -227,10 +243,11 @@ the known Sandbox URL without importing tags or pruning previously fetched branc
 Refuse a symlink at that directory. Before creating a new Sandbox, remove any
 stale directory for that name.
 
-- Write `repositories` atomically once, one absolute Git common directory per
-  selected Host repository. An empty file means none were selected. A missing
-  file means the selection is unknown. `describe` distinguishes these cases and
-  shows the selection even if some clones failed.
+- Write `repositories` atomically once as JSON. Both arrays are required:
+  `clones` holds absolute Git common directories and `binds` holds absolute
+  working tree roots. Read old records as clone-only (one absolute path per
+  line, empty means none). A missing record means the selection is unknown.
+  `describe` shows the selection even when stopped or after a failed clone.
 - `ssh_config` holds OpenShell's `Host` block. Refresh it before use so changes
   to OpenShell's SSH configuration take effect.
 
@@ -249,11 +266,11 @@ stale directory for that name.
 ## Creation flow
 
 ```
-create NAME [--clone [PATH]]... [--enter]
+create NAME [--clone [PATH]]... [--bind [PATH]]... [--enter]
   ensure_running       resolve the pinned tools, start or check the gateway
   preflight            resolve inputs and plan providers
   record               write the complete selection on the Host
-  create_sandbox       missing providers, policy, image ID, environment and keeper
+  create_sandbox       missing providers, policy, image ID, Binds, environment and keeper
   wait_until_ready     OpenShell phase
   wait_for_vm_startup  keeper startup result
   clone                transfer each selected branch and tags, check out
@@ -297,7 +314,7 @@ import lifecycle code. `spec.py` does no I/O and imports no other zep-dev module
 Use two disposable sibling clones, HCS and energy-workbench-server, a test Sandbox
 name and an otherwise idle test environment. Do not restart a shared gateway.
 
-1. Create with both repositories and `--enter`. Check the user, branch, commit, tags,
+1. Clone both repositories with `--enter`. Check the user, branch, commit, tags,
    working directory and both paths from the Sandbox and VM. Verify `shell` from
    a selected repository and from elsewhere, and connect with VS Code over SSH.
 2. Confirm GitHub fetch works and the read-only grant refuses publishing using a
@@ -315,3 +332,7 @@ name and an otherwise idle test environment. Do not restart a shared gateway.
    directory is gone.
 6. Recreate the same name, reuse its remote and verify SSH connects. Exercise
    `destroy --discard` on a stopped Sandbox with disposable work.
+7. Create with a Bind and a sibling Clone. Check `dev` owns `~/git` and writes
+   to files and `.git` in the Bind reach the Host. Build an image and run a container mounting `~/git`;
+   verify it can write the Bind before and after Sandbox restart. Destroy and
+   verify only the Clone was fetched and the bound files remain on the Host.

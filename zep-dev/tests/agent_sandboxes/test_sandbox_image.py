@@ -10,6 +10,7 @@ from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes import sandbox_image
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
+    REPOSITORIES_DIR,
     RUNTIME_DIR,
     SANDBOX_ENVIRONMENT,
     SANDBOX_HOME,
@@ -36,7 +37,7 @@ def test_missing_sandbox_image_is_refused(fake_execute: FakeExecuteFactory) -> N
 
 
 @pytest.mark.parametrize(
-    ("label", "found"), [("<no value>", "missing"), ("2", "'2'")], ids=["none", "other"]
+    ("label", "found"), [("<no value>", "missing"), ("1", "'1'")], ids=["none", "other"]
 )
 def test_image_without_this_zep_devs_contract_is_refused(
     fake_execute: FakeExecuteFactory, label: str, found: str
@@ -44,7 +45,9 @@ def test_image_without_this_zep_devs_contract_is_refused(
     fake_execute(sandbox_image).on(
         "podman", "image", "inspect", stdout=f"{HEX} {label}\n"
     )
-    with pytest.raises(ZepDevError, match=f"is {found}, and zep-dev needs '1'"):
+    with pytest.raises(
+        ZepDevError, match=f"is {found}, and zep-dev needs '{SANDBOX_IMAGE_CONTRACT}'"
+    ):
         sandbox_image.resolve("localhost/dev-env:latest")
 
 
@@ -67,6 +70,9 @@ def test_sandbox_image_source_has_the_sandbox_user_home_and_runtime_directory() 
     assert f"USER {SANDBOX_UID}\n" in source
     assert f"WORKDIR {SANDBOX_HOME}\n" in source
     assert f"mkdir -p {RUNTIME_DIR} " in source
+    assert source.index(f"USER {SANDBOX_UID}\n") < source.index(
+        f"RUN mkdir {REPOSITORIES_DIR}\n"
+    )
 
 
 def test_gateway_maps_every_developer_to_the_sandbox_user() -> None:

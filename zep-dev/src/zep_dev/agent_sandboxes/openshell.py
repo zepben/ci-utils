@@ -21,6 +21,7 @@ from zep_dev.agent_sandboxes.spec import (
     VM_LOG,
     VM_MEMORY_DIR,
     VM_STATUS_FILE,
+    Bind,
     SandboxName,
     SandboxPath,
     SandboxSpec,
@@ -90,9 +91,18 @@ class TmpfsMount(BaseModel):
     mode: int = 0o1777
 
 
+class BindMount(BaseModel):
+    type: Literal["bind"] = "bind"
+    source: str
+    target: str
+    read_only: bool = False
+    # A private SELinux relabel would lock other Sandboxes out of the same working tree.
+    selinux_label: Literal["shared"] = "shared"
+
+
 class PodmanDriverConfig(BaseModel):
     cdi_devices: list[str] = [KVM_CDI_DEVICE]
-    mounts: list[TmpfsMount]
+    mounts: list[TmpfsMount | BindMount]
 
 
 class DriverConfig(BaseModel):
@@ -125,12 +135,15 @@ class _ProviderList(_Response):
     providers: list[OpenShellProvider]
 
 
-def driver_config(spec: SandboxSpec) -> DriverConfig:
-    """The VM memory tmpfs."""
+def driver_config(spec: SandboxSpec, binds: Sequence[Bind] = ()) -> DriverConfig:
+    """The VM memory tmpfs and a writable mount for each Bind."""
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
-    return DriverConfig(podman=PodmanDriverConfig(mounts=[memory]))
+    mounts = [
+        BindMount(source=str(bind.source), target=str(bind.target)) for bind in binds
+    ]
+    return DriverConfig(podman=PodmanDriverConfig(mounts=[memory, *mounts]))
 
 
 def create_arguments(
@@ -138,6 +151,7 @@ def create_arguments(
     spec: SandboxSpec,
     *,
     policy: Path,
+    binds: Sequence[Bind] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> list[str]:
@@ -164,13 +178,15 @@ def create_arguments(
             for argument in ("--env", f"{name}={value}")
         ),
         "--driver-config-json",
-        driver_config(spec).model_dump_json(),
+        driver_config(spec, binds).model_dump_json(),
         "--detach",
         "--",
         "sh",
         "-c",
         resource("vm-keeper").read_text(),
         "vm-keeper",
+        # The trailing /. makes stat enter the virtiofs submount rather than stat its parent entry.
+        *(f"{bind.target}/." for bind in binds),
     )
 
 
@@ -252,12 +268,23 @@ def create_sandbox(
     spec: SandboxSpec,
     *,
     policy: Path,
+    binds: Sequence[Bind] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> None:
-    run_quiet(
-        *create_arguments(gateway, spec, policy=policy, providers=providers, cpus=cpus)
+    arguments = create_arguments(
+        gateway, spec, policy=policy, binds=binds, providers=providers, cpus=cpus
     )
+    try:
+        run_quiet(*arguments)
+    except ZepDevError as error:
+        # OpenShell 0.1.12 reports the missing driver setting during create --detach.
+        if binds and "enable_bind_mounts = true" in str(error):
+            raise ZepDevError(
+                "The running OpenShell gateway does not allow Binds. Stop the zep-dev"
+                " gateway when idle, then retry to load the updated configuration."
+            ) from error
+        raise
 
 
 def wait_until_ready(gateway: Gateway, name: SandboxName) -> None:

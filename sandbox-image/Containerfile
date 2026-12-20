@@ -61,7 +61,9 @@ ENV PATH=/opt/agents/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin \
 # The contract with zep-dev, which refuses an image without it: the user, the paths and ENV above,
 # the VM packages, and a JDK's keytool (the VM keeper builds a trust store at every start).
 # Change the number with zep-dev's SANDBOX_IMAGE_CONTRACT.
-LABEL com.zepben.zep-dev.sandbox-image=1
+LABEL com.zepben.zep-dev.sandbox-image=2
 USER 1000
 WORKDIR /home/dev
+# Otherwise Podman creates the parent of Bind mounts as root, preventing sibling Clones.
+RUN mkdir /home/dev/git
 ENTRYPOINT []

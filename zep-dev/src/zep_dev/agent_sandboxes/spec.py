@@ -23,11 +23,11 @@ VM_MACHINE = "vm"
 VM_MEMORY_DIR = SandboxPath(PurePosixPath("/var/lib/zep-dev/vm-memory"))
 
 # The Sandbox image's side of the contract (ci-utils sandbox-image/Containerfile): its user,
-# HOME and runtime directory, its ENV and VM packages, and a JDK's keytool, with which the VM
-# keeper builds a trust store at every start. An image carries the contract's number in this
-# label; change both together.
+# HOME, user-owned ~/git and runtime directory, its ENV and VM packages, and a JDK's keytool,
+# with which the VM keeper builds a trust store at every start. An image carries the contract's
+# number in this label; change both together.
 SANDBOX_IMAGE_LABEL = "com.zepben.zep-dev.sandbox-image"
-SANDBOX_IMAGE_CONTRACT = "1"
+SANDBOX_IMAGE_CONTRACT = "2"
 DEFAULT_SANDBOX_IMAGE = f"localhost/zep-dev-sandbox:{SANDBOX_IMAGE_CONTRACT}"
 # Every Developer is this user in a Sandbox: the OpenShell gateway maps the Developer's own uid
 # to it (userns keep-id:uid=1000).
@@ -77,10 +77,34 @@ REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
 
 
 @dataclass(frozen=True)
+class Bind:
+    """A Host working tree mounted writable, including its Git metadata."""
+
+    source: Path
+
+    @property
+    def target(self) -> SandboxPath:
+        return SandboxPath(REPOSITORIES_DIR / self.source.name)
+
+
+class RepositorySelection(BaseModel):
+    """Host Git common directories for Clones and working tree roots for Binds."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    clones: tuple[Path, ...]
+    binds: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
 class SandboxHostPaths:
     """A Sandbox's operational directory on the Host, and the files zep-dev keeps there."""
 
     directory: Path
+
+    @property
+    def zep_dev_state(self) -> Path:
+        """The zep-dev state directory containing sandboxes/NAME and the gateway state."""
+        return self.directory.parent.parent
 
     @property
     def ssh_config(self) -> Path:
@@ -89,7 +113,7 @@ class SandboxHostPaths:
 
     @property
     def repositories(self) -> Path:
-        """The creation-time selection: one absolute Git common directory per line."""
+        """The creation-time selection of Clone common directories and Bind working trees."""
         return self.directory / "repositories"
 
 

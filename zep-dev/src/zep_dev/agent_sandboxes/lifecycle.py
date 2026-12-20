@@ -25,6 +25,8 @@ from zep_dev.agent_sandboxes.spec import (
     REPOSITORIES_DIR,
     SANDBOX_HOME,
     VM_LOG,
+    Bind,
+    RepositorySelection,
     SandboxHostPaths,
     SandboxName,
     SandboxPath,
@@ -52,7 +54,8 @@ class CreationPlan:
     """The result of Preflight. Creation only consumes it."""
 
     spec: SandboxSpec
-    repositories: tuple[HostRepository, ...]
+    clones: tuple[HostRepository, ...]
+    binds: tuple[Bind, ...]
     providers: tuple[str, ...]
     missing_providers: tuple[NewProvider, ...]
     paths: SandboxHostPaths
@@ -68,17 +71,19 @@ def create(
     name: SandboxName,
     clone_paths: Sequence[Path],
     *,
+    bind_paths: Sequence[Path] = (),
     vm_memory: VmMemory,
     image: str,
     enter: bool,
     progress: Progress,
 ) -> None:
-    """Create the Sandbox, then clone the repositories selected during Preflight."""
+    """Create the Sandbox with its Binds, then provision Clones once the VM is ready."""
     gateway = openshell_gateway.ensure_running()
     plan = preflight(
         gateway,
         name,
         clone_paths,
+        bind_paths=bind_paths,
         vm_memory=vm_memory,
         image=image,
     )
@@ -86,9 +91,9 @@ def create(
         progress(f"Removing the stale operational directory {plan.paths.directory}")
         shutil.rmtree(plan.paths.directory)
     # Even failed startup must leave a known selection, including when it is empty.
-    repositories.record(plan.paths, plan.repositories)
+    repositories.record(plan.paths, plan.clones, plan.binds)
     create_sandbox(gateway, plan, progress)
-    if plan.repositories:
+    if plan.clones:
         _clone_repositories(gateway, plan, progress)
     progress(f"Sandbox {name} ready")
     if enter:
@@ -100,12 +105,13 @@ def preflight(
     name: SandboxName,
     clone_paths: Sequence[Path],
     *,
+    bind_paths: Sequence[Path] = (),
     vm_memory: VmMemory,
     image: str,
 ) -> CreationPlan:
     """Resolve creation inputs after gateway startup; read credentials only for missing providers."""
     paths = _paths(name)
-    selection = repositories.resolve_selection(clone_paths)
+    clones, binds = repositories.resolve_selection(paths, clone_paths, bind_paths)
     spec = SandboxSpec(
         name=name,
         vm_memory=vm_memory,
@@ -120,7 +126,8 @@ def preflight(
     missing = {kind: name for kind, name in ours.items() if name not in existing}
     return CreationPlan(
         spec,
-        selection,
+        clones,
+        binds,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
         providers.new_providers(missing),
         paths,
@@ -147,6 +154,7 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
         openshell.create_sandbox(
             gateway,
             plan.spec,
+            binds=plan.binds,
             policy=policy,
             providers=plan.providers,
             cpus=os.cpu_count() or 1,
@@ -213,7 +221,7 @@ def _clone_repositories(
     name = plan.spec.name
     _write_ssh_config(gateway, plan.paths, name)
     failed = []
-    for repository in plan.repositories:
+    for repository in plan.clones:
         progress(f"  cloning {repository.sandbox_repository_name}")
         try:
             repositories.clone(plan.paths, name, repository)
@@ -271,12 +279,18 @@ def describe(name: SandboxName) -> str:
 def format_description(
     sandbox: OpenShellSandbox,
     report: SandboxReport | None,
-    selected: Sequence[Path] | None,
+    selected: RepositorySelection | None,
 ) -> str:
     lines = [f"Sandbox:    {sandbox.name}", f"Phase:      {sandbox.phase}"]
-    entries = [
-        f"{_sandbox_repository_path(path)} from {path}" for path in selected or ()
-    ]
+    entries: list[str] = []
+    if selected is not None:
+        entries.extend(
+            f"clone {_sandbox_repository_path(path)} from {path}"
+            for path in selected.clones
+        )
+        entries.extend(
+            f"bind {Bind(path).target} from {path}" for path in selected.binds
+        )
     first, *rest = entries or [
         "unknown (missing repositories file)" if selected is None else "-"
     ]
@@ -330,16 +344,23 @@ def shell(name: SandboxName) -> NoReturn:
 def _shell(gateway: Gateway, name: SandboxName) -> NoReturn:
     paths = _paths(name)
     _write_ssh_config(gateway, paths, name)
-    common_dir = repositories.find_common_dir(Path.cwd())
-    directory = (
-        _sandbox_repository_path(common_dir)
-        if common_dir is not None
-        and paths.repositories.is_file()
-        and common_dir in repositories.recorded(paths)
-        else SANDBOX_HOME
-    )
+    directory = _shell_directory(paths, Path.cwd())
     arguments = openshell.shell_arguments(gateway, name, directory)
     replace_process(arguments[0], arguments)
+
+
+def _shell_directory(paths: SandboxHostPaths, cwd: Path) -> SandboxPath:
+    if not paths.repositories.is_file():
+        return SANDBOX_HOME
+    selected = repositories.recorded(paths)
+    for root in selected.binds:
+        if cwd.is_relative_to(root):
+            return Bind(root).target
+    if selected.clones:
+        common_dir = repositories.find_common_dir(cwd)
+        if common_dir is not None and common_dir in selected.clones:
+            return _sandbox_repository_path(common_dir)
+    return SANDBOX_HOME
 
 
 def ssh_config(name: SandboxName) -> str:
@@ -355,11 +376,11 @@ def denials(name: SandboxName, *, follow: bool) -> Iterator[str]:
 
 
 def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
-    """Fetch from every selected repository before deleting the Sandbox, unless explicitly discarded."""
+    """Fetch from every Clone before deleting the Sandbox, unless explicitly discarded."""
     gateway = openshell_gateway.ensure_running()
     sandbox = _require(gateway, name)
     paths = _paths(name)
-    if not discard and (selected := repositories.recorded(paths)):
+    if not discard and (clones := repositories.recorded(paths).clones):
         if sandbox.phase != "Ready":
             raise ZepDevError(
                 f"Sandbox {name} is {sandbox.phase}, not Ready; start it with: "
@@ -367,7 +388,7 @@ def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
                 f" or delete without fetching: zep-dev sandbox destroy {name} --discard"
             )
         _write_ssh_config(gateway, paths, name)
-        _fetch_before_destruction(paths, name, selected, progress)
+        _fetch_before_destruction(paths, name, clones, progress)
     progress(f"Deleting Sandbox {name}")
     openshell.delete_sandbox(gateway, name)
     if paths.directory.exists():

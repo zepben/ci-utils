@@ -38,6 +38,7 @@ case "$1 $2" in
   "machine init") [ -z "${SSL_CERT_FILE+set}" ] || echo "init saw SSL_CERT_FILE" >> "$STUB_LOG"; exit "$STUB_INIT_STATUS" ;;
   "machine start") if [ -f "$ZEP_DEV_TRUST_DIR/ca-bundle.pem" ]; then echo "trust present" >> "$STUB_LOG"; fi; exit "$STUB_START_STATUS" ;;
   "machine ssh") case "$*" in
+    *"stat --"*) [ -z "$STUB_SSH_FAILS" ] || exit 255 ;;
     *containers.conf.d*) cat > "$STUB_VM_CONF" ;;
     *systemd-analyze*) [ -z "$STUB_SSH_FAILS" ] || exit 255; echo "$BOOT_TIME"; echo "multi-user.target reached" ;;
   esac ;;
@@ -91,6 +92,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
     def run(
         *,
         machine_exists: bool,
+        binds: tuple[str, ...] = (),
         kind_nodes: tuple[str, ...] = (),
         init_status: int = 0,
         start_status: int = 0,
@@ -132,7 +134,9 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
                 "BOOT_TIME": BOOT_TIME,
             }
         )
-        subprocess.run(["sh", str(keeper)], env=environment, check=True, timeout=30)
+        subprocess.run(
+            ["sh", str(keeper), *binds], env=environment, check=True, timeout=30
+        )
         return VmKeeperRun(
             podman_calls=calls.read_text().splitlines() if calls.exists() else [],
             status=(state / "vm.status").read_text().strip(),
@@ -360,3 +364,22 @@ def test_vm_keeper_refuses_readiness_when_kind_discovery_fails(
 ) -> None:
     run = run_vm_keeper(machine_exists=True, ps_fails=True)
     assert run.status == "failed: listing Kind nodes"
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_vm_keeper_enters_nested_binds_before_containers_start(
+    run_vm_keeper: RunVmKeeper, restart: bool
+) -> None:
+    binds = ("/home/dev/git/hcs/.", "/home/dev/git/ewb/.")
+    run = run_vm_keeper(machine_exists=restart, binds=binds, kind_nodes=("node",))
+    assert run.status == "ready"
+    assert run.podman_calls.index(
+        f"machine ssh vm stat -- {' '.join(binds)}"
+    ) < run.podman_calls.index("start node")
+
+
+def test_an_inaccessible_bind_prevents_vm_readiness(run_vm_keeper: RunVmKeeper) -> None:
+    run = run_vm_keeper(
+        machine_exists=True, binds=("/home/dev/git/hcs/.",), ssh_fails=True
+    )
+    assert run.status == "failed: accessing Binds in the VM"

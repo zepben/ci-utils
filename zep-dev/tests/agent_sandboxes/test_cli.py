@@ -34,7 +34,17 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(
         sandbox,
         [
-            *("create", "hcs", "--clone", "/a", "--clone", "--enter"),
+            *(
+                "create",
+                "hcs",
+                "--clone",
+                "/a",
+                "--clone",
+                "--bind",
+                "--bind",
+                "/b",
+                "--enter",
+            ),
             "--vm-memory",
             "12Gi",
         ],
@@ -45,8 +55,9 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
         {
             "name": "hcs",
             "paths": (Path("/a"), Path(".")),
+            "bind_paths": (Path("."), Path("/b")),
             "vm_memory": VmMemory(gib=12),
-            "image": "localhost/zep-dev-sandbox:1",
+            "image": "localhost/zep-dev-sandbox:2",
             "enter": True,
         }
     ]

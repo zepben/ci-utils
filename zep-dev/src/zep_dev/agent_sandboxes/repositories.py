@@ -1,7 +1,7 @@
-"""Clone Host repositories into a Sandbox and recover the Agent's commits.
+"""Select Host repositories to clone or bind and recover commits from Clones.
 
-Content crosses only through Git's transport, over OpenShell's SSH (gitsecurityboundary(7)):
-Host Git never runs in a repository the Sandbox can write. The Host pushes to refs/remotes/host/*
+Clones use Git's transport over OpenShell's SSH (gitsecurityboundary(7)). Binds instead
+share writable Host working trees, including .git. For Clones the Host pushes to refs/remotes/host/*
 and refs/tags/* in the Sandbox repository and fetches into refs/remotes/NAME/* on the Host.
 The repository selection is Host state, never read back from the Sandbox.
 """
@@ -12,11 +12,17 @@ import shlex
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from zep_dev.agent_sandboxes.host_files import write_private_file
-from zep_dev.agent_sandboxes.spec import SandboxHostPaths, SandboxName
+from zep_dev.agent_sandboxes.spec import (
+    Bind,
+    RepositorySelection,
+    SandboxHostPaths,
+    SandboxName,
+)
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import CommandResult, execute
 
@@ -136,9 +142,21 @@ def include_hint(home: Path, paths: SandboxHostPaths) -> str | None:
     )
 
 
+@cache
+def _local_git_variables() -> tuple[str, ...]:
+    """Git hooks can export repository paths that override even an explicit git -C."""
+    result = execute(
+        "git", "rev-parse", "--local-env-vars", capture_stdout=True, skip_resolve=True
+    )
+    return tuple(result.stdout.splitlines())
+
+
 def _git(
     *args: str, env: dict[str, str] | None = None, capture: bool = True
 ) -> CommandResult:
+    environment = os.environ.copy() if env is None else env.copy()
+    for key in _local_git_variables():
+        environment.pop(key, None)
     return execute(
         "git",
         *args,
@@ -146,7 +164,7 @@ def _git(
         capture_stderr=capture,
         skip_resolve=True,
         check=False,
-        env=env,
+        env=environment,
     )
 
 
@@ -180,8 +198,8 @@ def find_common_dir(path: Path) -> Path | None:
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
-def resolve(path: Path) -> HostRepository:
-    """Resolve a working tree with a Git identity and a checked-out branch with a commit."""
+def _working_tree(path: Path) -> tuple[Path, Path]:
+    """The working tree identifies a Bind; the common directory identifies a Clone."""
     # --show-toplevel fails in a bare repository too.
     located = _git(
         "-C",
@@ -198,7 +216,41 @@ def resolve(path: Path) -> HostRepository:
         raise ZepDevError(
             f"Repository {path}: cannot record a path containing line breaks"
         )
-    common_dir = Path(lines[1]).resolve()
+    root = Path(lines[0]).resolve()
+    if not path.resolve().is_relative_to(root):
+        raise ZepDevError(
+            f"Repository {path}: outside the working tree reported by Git: {root}"
+        )
+    return root, Path(lines[1]).resolve()
+
+
+def _origin(path: Path) -> str | None:
+    origin = _git("-C", str(path), "remote", "get-url", "origin")
+    url = origin.stdout.strip() if origin.returncode == 0 else None
+    if (
+        url
+        and url.lower().startswith(("http://", "https://"))
+        and "@" in urlsplit(url).netloc
+    ):
+        raise ZepDevError(f"Repository {path}: remove credentials from its HTTP origin")
+    return url
+
+
+def resolve_bind(path: Path) -> Bind:
+    root, common_dir = _working_tree(path)
+    metadata = root / ".git"
+    if metadata.is_symlink() or not metadata.is_dir() or common_dir != metadata:
+        raise ZepDevError(
+            f"Repository {root}: --bind requires a working tree with its own .git directory"
+        )
+    # A Bind exposes .git/config. Reject credentials in the origin even though we do not copy it.
+    _origin(root)
+    return Bind(root)
+
+
+def resolve(path: Path) -> HostRepository:
+    """Resolve a working tree with a Git identity and a checked-out branch with a commit."""
+    _, common_dir = _working_tree(path)
     name = sandbox_repository_name(common_dir)
     branch = _git("-C", str(path), "symbolic-ref", "--short", "HEAD")
     if branch.returncode != 0:
@@ -208,63 +260,94 @@ def resolve(path: Path) -> HostRepository:
     # An unborn branch has a name but cannot be pushed. Refuse it before provisioning.
     if _git("-C", str(path), "rev-parse", "--verify", "HEAD").returncode != 0:
         raise ZepDevError(f"Repository {path}: the selected branch has no commit")
-    origin = _git("-C", str(path), "remote", "get-url", "origin")
-    url = origin.stdout.strip() if origin.returncode == 0 else None
-    if (
-        url
-        and url.lower().startswith(("http://", "https://"))
-        and "@" in urlsplit(url).netloc
-    ):
-        raise ZepDevError(
-            f"Repository {path}: remove credentials from its HTTP origin before cloning"
-        )
     return HostRepository(
         common_dir=common_dir,
         sandbox_repository_name=name,
         branch=branch.stdout.strip(),
         user_name=_setting(path, "user.name"),
         user_email=_setting(path, "user.email"),
-        origin=url,
+        origin=_origin(path),
     )
 
 
-def resolve_selection(paths: Sequence[Path]) -> tuple[HostRepository, ...]:
-    # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
-    selection = []
+def _validate_selection(
+    selection: RepositorySelection, paths: SandboxHostPaths
+) -> None:
+    _validate_repository_names(selection)
+    _validate_bind_overlaps(selection, paths)
+
+
+def _validate_repository_names(selection: RepositorySelection) -> None:
     names: set[str] = set()
-    for path in paths:
-        repository = resolve(path)
-        name = repository.sandbox_repository_name
+    common_dirs = selection.clones + tuple(root / ".git" for root in selection.binds)
+    for common_dir in common_dirs:
+        if not common_dir.is_absolute() or ".." in common_dir.parts:
+            raise ZepDevError(f"Invalid repository path: {common_dir}")
+        # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
+        name = sandbox_repository_name(common_dir)
         if name in names:
             raise ZepDevError(
-                f"--clone gives the Sandbox repository name {name} more than once"
+                f"Selection gives the Sandbox repository name {name} more than once"
             )
         names.add(name)
-        selection.append(repository)
-    return tuple(selection)
 
 
-def record(paths: SandboxHostPaths, selection: Sequence[HostRepository]) -> None:
+def _validate_bind_overlaps(
+    selection: RepositorySelection, paths: SandboxHostPaths
+) -> None:
+    # A Bind must not grant write access to recovery destinations or zep-dev's own state.
+    protected = [paths.zep_dev_state.resolve(), *selection.clones]
+    for root in selection.binds:
+        for other in protected:
+            if root.is_relative_to(other) or other.is_relative_to(root):
+                raise ZepDevError(f"Cannot bind {root}: overlaps {other}")
+        protected.append(root)
+
+
+def resolve_selection(
+    paths: SandboxHostPaths, clone_paths: Sequence[Path], bind_paths: Sequence[Path]
+) -> tuple[tuple[HostRepository, ...], tuple[Bind, ...]]:
+    clones = tuple(resolve(path) for path in clone_paths)
+    binds = tuple(resolve_bind(path) for path in bind_paths)
+    _validate_selection(_selection(clones, binds), paths)
+    return clones, binds
+
+
+def _selection(
+    clones: Sequence[HostRepository], binds: Sequence[Bind]
+) -> RepositorySelection:
+    return RepositorySelection(
+        clones=tuple(repo.common_dir for repo in clones),
+        binds=tuple(bind.source for bind in binds),
+    )
+
+
+def record(
+    paths: SandboxHostPaths, clones: Sequence[HostRepository], binds: Sequence[Bind]
+) -> None:
     """Record every recovery destination before the first clone, including any that fail."""
     paths.directory.mkdir(parents=True, exist_ok=True)
     write_private_file(
-        paths.repositories,
-        "".join(f"{repo.common_dir}\n" for repo in selection).encode(),
+        paths.repositories, _selection(clones, binds).model_dump_json().encode()
     )
 
 
-def recorded(paths: SandboxHostPaths) -> tuple[Path, ...]:
+def recorded(paths: SandboxHostPaths) -> RepositorySelection:
     """The Host's selection. A missing file is not an empty selection."""
     try:
         contents = paths.repositories.read_text()
-    except OSError as error:
+        # Legacy records had one absolute Git common directory per line, so an empty
+        # file meant no Clones. New records always contain a JSON object.
+        if not contents or contents.startswith("/"):
+            selection = RepositorySelection(
+                clones=tuple(Path(line) for line in contents.splitlines()), binds=()
+            )
+        else:
+            selection = RepositorySelection.model_validate_json(contents)
+    except (OSError, ValueError) as error:
         raise ZepDevError(f"Cannot read recorded repositories: {error}") from None
-    common_dirs = tuple(Path(line) for line in contents.splitlines())
-    if any(not path.is_absolute() or ".." in path.parts for path in common_dirs):
-        raise ZepDevError(f"Invalid recorded repository path in {paths.repositories}")
-    if len({sandbox_repository_name(path) for path in common_dirs}) != len(common_dirs):
-        raise ZepDevError(f"Duplicate Sandbox repository name in {paths.repositories}")
-    return common_dirs
+    _validate_selection(selection, paths)
+    return selection
 
 
 def _has_sandbox_remote(common_dir: Path, sandbox: SandboxName, alias: str) -> bool:

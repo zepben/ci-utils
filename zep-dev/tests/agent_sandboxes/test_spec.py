@@ -70,7 +70,7 @@ def test_sandbox_spec_is_recorded_in_the_environment() -> None:
     spec = SandboxSpec(name=sandbox_name("hcs"), vm_memory=VmMemory(gib=4), image=IMAGE)
     assert spec.environment() == {
         "ZEP_DEV_VM_MEMORY_MIB": "4096",
-        "ZEP_DEV_IMAGE": "localhost/zep-dev-sandbox:1",
+        "ZEP_DEV_IMAGE": IMAGE.ref,
         "ZEP_DEV_IMAGE_ID": IMAGE.id,
     }
 
@@ -117,6 +117,7 @@ def test_a_sandboxs_operational_directory_lies_under_xdg_state_home() -> None:
         {"HOME": "/home/u", "XDG_STATE_HOME": "/state"}, sandbox_name("hcs")
     )
     assert paths.directory == Path("/state/zep-dev/sandboxes/hcs")
+    assert paths.zep_dev_state == Path("/state/zep-dev")
     assert paths.ssh_config == Path("/state/zep-dev/sandboxes/hcs/ssh_config")
     assert paths.repositories == Path("/state/zep-dev/sandboxes/hcs/repositories")
 

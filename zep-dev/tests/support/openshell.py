@@ -7,7 +7,9 @@ from pydantic import SecretStr
 
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
 from zep_dev.agent_sandboxes.spec import (
+    DEFAULT_SANDBOX_IMAGE,
     SANDBOX_ENVIRONMENT,
+    Bind,
     SandboxImage,
     SandboxName,
     SandboxSpec,
@@ -16,7 +18,7 @@ from zep_dev.agent_sandboxes.spec import (
     sandbox_name,
 )
 
-IMAGE = SandboxImage(ref="localhost/zep-dev-sandbox:1", id="sha256:" + "5a" * 32)
+IMAGE = SandboxImage(ref=DEFAULT_SANDBOX_IMAGE, id="sha256:" + "5a" * 32)
 SANDBOX = sandbox_name("hcs-auth")
 # OpenShell's alias for it: the first Host line of its SSH config.
 ALIAS = f"openshell-{SANDBOX}.default"
@@ -41,6 +43,7 @@ def sandbox_environment(home: Path) -> dict[str, str]:
 @dataclass(frozen=True)
 class CreatedSandbox:
     spec: SandboxSpec
+    binds: tuple[Bind, ...]
     policy: str
     providers: tuple[str, ...]
 
@@ -99,12 +102,13 @@ class FakeOpenShell:
         spec: SandboxSpec,
         *,
         policy: Path,
+        binds: Sequence[Bind] = (),
         providers: Sequence[str],
         cpus: int,
     ) -> None:
         self.record("create", spec.name)
         self.created[spec.name] = CreatedSandbox(
-            spec, policy.read_text(), tuple(providers)
+            spec, tuple(binds), policy.read_text(), tuple(providers)
         )
         self.sandboxes[spec.name] = OpenShellSandbox(name=spec.name, phase="Ready")
 

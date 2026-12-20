@@ -17,6 +17,7 @@ from zep_dev.agent_sandboxes.openshell import (
 )
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
+    Bind,
     SandboxPath,
     SandboxSpec,
     VmFailed,
@@ -44,6 +45,7 @@ def create(providers: tuple[str, ...] = ("zep-dev-github-1234abcd",)) -> list[st
 
 def test_driver_config_backs_vm_memory_with_a_tmpfs_that_survives_restarts() -> None:
     [tmpfs] = driver_config(SPEC).podman.mounts
+    assert isinstance(tmpfs, openshell.TmpfsMount)
     assert tmpfs.target == "/var/lib/zep-dev/vm-memory"
     assert tmpfs.size_bytes == 6 * 1024**3
     assert tmpfs.mode == 0o1777
@@ -401,3 +403,43 @@ def test_report_marks_nodes_unknown_when_podman_fails(
         *GATEWAY.command("sandbox", "exec"), stdout=result.stdout
     )
     assert openshell.report(GATEWAY, SPEC.name).kind_nodes is None
+
+
+def test_each_bind_mounts_the_whole_working_tree_writable_beside_clones() -> None:
+    binds = (Bind(Path("/one/a")), Bind(Path("/two with spaces/b")))
+    args = create_arguments(
+        GATEWAY, SPEC, binds=binds, policy=Path("policy.yaml"), providers=(), cpus=2
+    )
+    config = json.loads(option_value(args, "--driver-config-json"))
+    assert args[-2:] == ["/home/dev/git/a/.", "/home/dev/git/b/."]
+    memory, *mounts = config["podman"]["mounts"]
+    assert memory["type"] == "tmpfs"
+    assert mounts == [
+        {
+            "type": "bind",
+            "source": str(bind.source),
+            "target": f"/home/dev/git/{bind.source.name}",
+            "read_only": False,
+            "selinux_label": "shared",
+        }
+        for bind in binds
+    ]
+
+
+def test_running_gateway_without_bind_support_explains_how_to_reload_it(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    fake_execute(openshell).on(
+        *GATEWAY.command("sandbox", "create"),
+        returncode=1,
+        stderr="podman bind mounts require enable_bind_mounts = true in [openshell.drivers.podman]",
+    )
+    with pytest.raises(ZepDevError, match="gateway when idle"):
+        openshell.create_sandbox(
+            GATEWAY,
+            SPEC,
+            binds=[Bind(Path("/host/hcs"))],
+            policy=Path("policy.yaml"),
+            providers=(),
+            cpus=2,
+        )

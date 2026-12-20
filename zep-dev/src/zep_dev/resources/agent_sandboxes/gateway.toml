@@ -8,7 +8,7 @@ compute_driver = "podman"
 [openshell.drivers.podman]
 health_check_interval_secs = 10
 allow_driver_config = true
-enable_bind_mounts = false
+enable_bind_mounts = true
 # Every Developer's uid is uid 1000 in a Sandbox, the Sandbox image's user; files keep the
 # Developer's uid on the host.
 userns = "keep-id:uid=1000,gid=1000"

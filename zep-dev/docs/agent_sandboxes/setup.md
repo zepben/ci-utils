@@ -28,6 +28,20 @@ harness sync
 zep-dev sandbox list  # starts the OpenShell gateway on port 17680
 ```
 
+When upgrading from the clone-only version, rebuild the image for contract 2.
+The gateway reads its bind mount settings at startup. If the old gateway is
+running, wait until all Sandboxes are idle: restarting it can interrupt their VMs.
+Identify the process in dev-env:
+
+```bash
+pid=$(<"${XDG_STATE_HOME:-$HOME/.local/state}/zep-dev/openshell/gateway.pid")
+ps -p "$pid" -o pid,args
+```
+
+Only if the command shows `openshell-gateway --name zep-dev --port 17680`, run
+`kill -TERM "$pid"`. Once it exits, run `zep-dev sandbox list` to start the new
+gateway. Existing Sandboxes keep their original image and selection.
+
 For Git and VS Code, put this **before any Host block** in `~/.ssh/config`.
 If you set `XDG_STATE_HOME`, substitute its absolute path for `~/.local/state`.
 

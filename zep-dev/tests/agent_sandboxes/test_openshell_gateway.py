@@ -1,6 +1,7 @@
 import os
 import socket
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -146,7 +147,8 @@ def test_stopped_gateway_is_configured_registered_and_started_detached_quietly(
     [spawned] = host.spawned
     assert spawned["start_new_session"] is True
     assert spawned["stdin"] == subprocess.DEVNULL
-    assert paths.config.read_text().startswith("# zep-dev's OpenShell gateway")
+    config = tomllib.loads(paths.config.read_text())
+    assert config["openshell"]["drivers"]["podman"]["enable_bind_mounts"] is True
     assert (paths.registration_dir / "mtls/tls.key").read_text() == "client/tls.key"
     assert (paths.registration_dir / "mtls").stat().st_mode & 0o777 == 0o700
     assert (paths.registration_dir / "mtls/tls.key").stat().st_mode & 0o777 == 0o600

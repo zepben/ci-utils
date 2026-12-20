@@ -21,6 +21,8 @@ from zep_dev.agent_sandboxes.openshell import (
 )
 from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.agent_sandboxes.spec import (
+    Bind,
+    RepositorySelection,
     SandboxName,
     VmFailed,
     VmMemory,
@@ -44,6 +46,7 @@ def ignore(message: str) -> None:
 
 def create(
     *clone_paths: Path,
+    binds: tuple[Path, ...] = (),
     name: SandboxName = HCS,
     enter: bool = False,
     progress: lifecycle.Progress = ignore,
@@ -51,8 +54,9 @@ def create(
     lifecycle.create(
         name,
         clone_paths,
+        bind_paths=binds,
         vm_memory=VmMemory(gib=8),
-        image="localhost/zep-dev-sandbox:1",
+        image=IMAGE.ref,
         enter=enter,
         progress=progress,
     )
@@ -385,7 +389,9 @@ def test_create_clones_each_repository_once_the_vm_is_ready(
     ) == git("rev-parse", "HEAD", cwd=host_repository)
     paths = sandbox_host_paths(os.environ, SANDBOX)
     assert paths.ssh_config.read_text().startswith(f"Host openshell-{SANDBOX}.default")
-    assert repositories.recorded(paths) == ((host_repository / ".git").resolve(),)
+    assert repositories.recorded(paths).clones == (
+        (host_repository / ".git").resolve(),
+    )
 
 
 def test_create_refuses_an_unborn_branch_before_provisioning(
@@ -442,7 +448,10 @@ def test_failed_clone_preserves_the_selection_attempts_the_others_and_blocks_des
     assert sandbox_repository_for(sandbox_home, host_repository).is_dir()
     assert replaced == []
     paths = sandbox_host_paths(os.environ, SANDBOX)
-    assert repositories.recorded(paths) == (other / ".git", host_repository / ".git")
+    assert repositories.recorded(paths).clones == (
+        other / ".git",
+        host_repository / ".git",
+    )
     git("remote", "remove", SANDBOX, cwd=other)
     with pytest.raises(ZepDevError, match="checks before destruction failed"):
         lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
@@ -477,7 +486,9 @@ def test_create_removes_a_stale_operational_directory(
 
     create()
 
-    assert stale.read_text() == ""
+    assert repositories.recorded(
+        sandbox_host_paths(os.environ, HCS)
+    ) == RepositorySelection(clones=(), binds=())
 
 
 def test_create_refuses_a_symlinked_operational_directory(
@@ -621,7 +632,9 @@ def test_all_selected_repositories_are_checked_before_any_fetch(
     assert refs(host) == before
     assert first.exists() and second.exists()
     assert SANDBOX in fake_openshell.sandboxes
-    assert len(repositories.recorded(sandbox_host_paths(os.environ, SANDBOX))) == 2
+    assert (
+        len(repositories.recorded(sandbox_host_paths(os.environ, SANDBOX)).clones) == 2
+    )
 
 
 def test_shell_explains_how_to_start_a_stopped_sandbox(
@@ -642,7 +655,7 @@ def test_describe_shows_both_repository_paths_for_each_selected_repository(
     fake_openshell.sandboxes[SANDBOX] = OpenShellSandbox(name=SANDBOX, phase="Stopped")
 
     assert lifecycle.describe(SANDBOX).splitlines()[2] == (
-        "Selected:   /home/dev/git/hosting-capacity-service"
+        "Selected:   clone /home/dev/git/hosting-capacity-service"
         f" from {(cloned / '.git').resolve()}"
     )
 
@@ -688,7 +701,7 @@ def test_a_later_fetch_failure_preserves_all_sandbox_repositories_and_the_select
     assert refs(host)[f"refs/remotes/{SANDBOX}/will-auth"] == head
     assert first.exists() and second.exists()
     assert SANDBOX in fake_openshell.sandboxes
-    assert repositories.recorded(sandbox_host_paths(os.environ, SANDBOX)) == (
+    assert repositories.recorded(sandbox_host_paths(os.environ, SANDBOX)).clones == (
         host / ".git",
         other / ".git",
     )
@@ -713,3 +726,73 @@ def test_unavailable_podman_is_not_a_ready_vm_with_no_nodes(
         "VM:         ready",
         "Kind nodes: -",
     ]
+
+
+def test_bind_only_needs_no_clone_or_fetch_even_when_stopped(
+    fake_openshell: FakeOpenShell, host_repository: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    config = host_repository / ".git/config"
+    before = config.read_bytes()
+    create(binds=(host_repository,))
+
+    assert fake_openshell.created[HCS].binds == (Bind(host_repository),)
+    assert config.read_bytes() == before
+    fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
+    assert (
+        f"bind /home/dev/git/{host_repository.name} from {host_repository}"
+        in lifecycle.describe(HCS)
+    )
+    lifecycle.destroy(HCS, discard=False, progress=ignore)
+    assert "ssh-config" not in fake_openshell.operations()
+    assert HCS not in fake_openshell.sandboxes
+    assert config.read_bytes() == before
+
+
+def test_mixed_selection_recovers_only_clones(
+    fake_openshell: FakeOpenShell, host_repository: Path, sandbox_home: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    bound = init_repository(host_repository.parent / "bound")
+    create(host_repository, binds=(bound,), name=SANDBOX)
+    assert repositories.recorded(
+        sandbox_host_paths(os.environ, SANDBOX)
+    ) == RepositorySelection(clones=(host_repository / ".git",), binds=(bound,))
+    head = commit_all(
+        sandbox_repository_for(sandbox_home, host_repository), "Agent change"
+    )
+    lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
+    assert refs(host_repository)[f"refs/remotes/{SANDBOX}/will-auth"] == head
+    assert git("remote", cwd=bound) == ""
+
+
+def test_shell_uses_only_the_bound_working_tree_not_its_other_worktrees(
+    fake_openshell: FakeOpenShell,
+    host_repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: list[list[str]],
+) -> None:
+    fake_openshell.providers |= OURS
+    other = tmp_path / "other"
+    git("worktree", "add", "-q", "-b", "feature", str(other), cwd=host_repository)
+    src = host_repository / "src"
+    src.mkdir()
+    create(binds=(src,))
+    for directory in (src, other):
+        monkeypatch.chdir(directory)
+        with pytest.raises(SystemExit):
+            lifecycle.shell(HCS)
+    assert [args[-1] for args in replaced] == [
+        f"/home/dev/git/{host_repository.name}",
+        "/home/dev",
+    ]
+
+
+def test_clone_and_bind_cannot_share_a_sandbox_destination(
+    fake_openshell: FakeOpenShell, host_repository: Path, tmp_path: Path
+) -> None:
+    other = init_repository(tmp_path / "other" / host_repository.name)
+    with pytest.raises(ZepDevError, match="more than once"):
+        create(host_repository, binds=(other,))
+    assert "create" not in fake_openshell.operations()

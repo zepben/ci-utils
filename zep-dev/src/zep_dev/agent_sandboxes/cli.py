@@ -69,6 +69,16 @@ def sandbox() -> None:
     " Without a value, the one containing the current directory",
 )
 @click.option(
+    "--bind",
+    "bind_paths",
+    multiple=True,
+    is_flag=False,
+    flag_value=".",
+    type=click.Path(path_type=Path),
+    help="Mount the Host working tree read-write, including .git and ignored files;"
+    " repeatable. Without a value, use the current repository",
+)
+@click.option(
     "--enter",
     is_flag=True,
     help="Open a shell in the Sandbox once everything succeeded",
@@ -90,6 +100,7 @@ def sandbox() -> None:
 def create_command(
     name: SandboxName,
     clone_paths: tuple[Path, ...],
+    bind_paths: tuple[Path, ...],
     enter: bool,
     vm_memory: VmMemory,
     image: str,
@@ -97,6 +108,7 @@ def create_command(
     lifecycle.create(
         name,
         clone_paths,
+        bind_paths=bind_paths,
         vm_memory=vm_memory,
         image=image,
         enter=enter,
@@ -118,7 +130,7 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="Open a login shell in the Sandbox repository for the current Host repository"
+    help="Open a login shell in the Clone or Bind for the current Host repository"
     " if available. Otherwise start in HOME.",
 )
 @existing_sandbox_argument
@@ -145,7 +157,7 @@ def denials_command(name: SandboxName, follow: bool) -> None:
 
 @sandbox.command(
     "destroy",
-    help="Fetch all local branches from every Sandbox repository, then delete the"
+    help="Fetch all local branches from every Clone, then delete the"
     " Sandbox and its VM. Each Sandbox repository needs a clean working tree,"
     " a checked-out branch and no stashes.",
 )

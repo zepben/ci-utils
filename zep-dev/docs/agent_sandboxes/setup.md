@@ -2,8 +2,22 @@
 
 ## Host
 
-Linux x86-64, Landlock, Podman, read/write access to `/dev/kvm`.
-On the Podman host, install `/etc/cdi/zepben-kvm.yaml` if missing:
+Run `zep-dev sandbox`, Git, Podman and SSH on the **Host** (your Linux x86-64
+workstation), not inside dev-env. Use the same account for the gateway, the
+image build and VS Code. A gateway started inside dev-env has its own
+registration. Finish and recover any work there before switching to the Host.
+
+You need Landlock, Podman, read/write access to `/dev/kvm`, Git (2.48 or
+newer for Worktrees), an SSH client and `zep-dev` on `PATH`. To use the
+version in your checkout with [uv](https://docs.astral.sh/uv/concepts/tools/):
+
+```sh
+cd ~/git/ci-utils
+uv tool install --editable ./zep-dev
+zep-dev sandbox --help
+```
+
+Install `/etc/cdi/zepben-kvm.yaml` if missing:
 
 ```yaml
 cdiVersion: "0.6.0"
@@ -15,9 +29,11 @@ devices:
         - path: /dev/kvm
 ```
 
-## dev-env
+## Sandbox image and gateway
 
-Build the [Sandbox image](../../../sandbox-image/build.sh) with Podman. It contains the development tools and VM, not the Agents. The build needs neither AWS credentials nor local Agent installations.
+Check that Podman can pass KVM to a container, then build the [Sandbox image](../../../sandbox-image/build.sh).
+It contains development tools and the VM disk. The build needs neither AWS
+credentials nor local Agent installations.
 
 ```sh
 podman run --rm --device zepben.com/kvm=kvm docker.io/library/alpine:3 ls -l /dev/kvm
@@ -26,10 +42,20 @@ cd ~/git/ci-utils
 zep-dev sandbox list  # starts the OpenShell gateway on port 17680
 ```
 
-Rebuild for contract 3 before creating new Sandboxes. Existing Sandboxes keep their original image.
-The gateway reads its bind mount settings at startup. If the old gateway is
-running, wait until all Sandboxes are idle: restarting it can interrupt their VMs.
-Identify the process in dev-env:
+The first `list` installs the pinned OpenShell binaries and registers the
+`zep-dev` gateway. An empty list is normal. For direct OpenShell commands
+in this guide, set this variable in your Host shell:
+
+```sh
+openshell="$HOME/.local/share/zep-dev/openshell/0.1.12/bin/openshell"
+```
+
+### Upgrading an existing installation
+
+Rebuild the image for contract 3. Existing Sandboxes keep their original image.
+The gateway reads its bind mount settings at startup. If you need to restart an
+older gateway, wait until **all** Sandboxes are idle: restarting it can interrupt
+their VMs. Identify the process on the Host:
 
 ```bash
 pid=$(<"${XDG_STATE_HOME:-$HOME/.local/state}/zep-dev/openshell/gateway.pid")
@@ -40,18 +66,26 @@ Only if the command shows `openshell-gateway --name zep-dev --port 17680`, run
 `kill -TERM "$pid"`. Once it exits, run `zep-dev sandbox list` to start the new
 gateway. Existing Sandboxes keep their original image and selection.
 
-## Agents
+## Agents and read-only Mounts
 
-Select trusted, standalone Linux x86-64 executables in the Host's
-`$XDG_CONFIG_HOME/zep-dev/sandboxes.yaml` (default `~/.config/zep-dev/sandboxes.yaml`).
-Keep any existing `mounts` entries. Omit Agents you don't use, or omit `agents`
-entirely to create a Sandbox without them.
+`zep-dev` reads `$XDG_CONFIG_HOME/zep-dev/sandboxes.yaml` (default
+`~/.config/zep-dev/sandboxes.yaml`) on the Host at creation. The file and
+both sections are optional. Keep only entries you have and want in **every**
+new Sandbox.
 
 ```yaml
 agents:
   claude: ~/.local/bin/claude
   opencode: ~/.opencode/bin/opencode
+mounts:
+  - ~/.gitconfig
+  - ~/.inputrc
+  - ~/scripts/bashrc:~/.bashrc.d/scripts.sh
 ```
+
+### Agents
+
+Select trusted, standalone Linux x86-64 executables.
 
 Use absolute paths or `~/` paths to the executables themselves, not launchers
 that depend on a Host installation. Each key is the command name in the Sandbox.
@@ -66,47 +100,45 @@ A Host upgrade, removal or configuration change affects only future Sandboxes.
 Create a new Sandbox to pick up a new version. `destroy` removes the copies,
 not the originals.
 
-## SSH
+### Mounts
 
-For SSH clients running inside dev-env, put this **before any Host block** in `~/.ssh/config`.
-If you set `XDG_STATE_HOME`, substitute its absolute path for `~/.local/state`.
+A Mount exposes a Host file or directory **read-only**, not a copy. The Agent
+can read its contents. Check for credentials before sharing Git configuration
+or scripts. Podman can relabel the source for shared SELinux access.
+
+Write `OUTER[:INNER]`. In the file, use an absolute Host path or `~/...` for
+`OUTER`. Without `INNER`, a path under your Host home appears at the same
+relative path under `/home/dev`. Otherwise give a destination inside the
+Sandbox home, where `~` means `/home/dev`. zep-dev follows source symlinks
+but derives the default destination from the path you wrote.
+
+Mounts cannot expose zep-dev state, cover each other or cover paths zep-dev
+writes, such as `~/git`, `~/.config/containers`, `~/.npmrc` or
+`~/.m2/settings.xml`. For a single Sandbox use [--mount](usage.md#select-repositories).
+
+## SSH and VS Code
+
+Put this at the **top** of the Host's `~/.ssh/config`, before any `Host` or
+`Match` block. If you set `XDG_STATE_HOME`, substitute its absolute path for
+`~/.local/state`.
 
 ```sshconfig
 Include ~/.local/state/zep-dev/sandboxes/*/ssh_config
 ```
 
-### VS Code on the desktop outside dev-env
-
-Run the proxy inside dev-env, where OpenShell is registered. The desktop SSH
-client needs the Sandbox's public host key, not the gateway credentials. This
-example assumes `~/.local` is shared at the same path on both sides, default
-XDG paths, and a Podman container named `dev-env`.
-
-After creating the Sandbox, run in dev-env (replace `hcs-auth`):
+This one include serves Git, SSH and VS Code Remote-SSH. Replace any old
+`host_ssh_config` include that routed connections through dev-env.
+After creating a Sandbox, generate or refresh its entry from the Host:
 
 ```sh
-name=hcs-auth
-state="$HOME/.local/state/zep-dev/sandboxes/$name"
-alias_name="openshell-$name.default"
-zep-dev sandbox ssh-config "$name" > /dev/null
-ssh -F "$state/ssh_config" "$alias_name" true
-cp "$HOME/.config/openshell/known_hosts/zep-dev/$alias_name" "$state/host_known_hosts"
-sed -e 's|^    ProxyCommand |    ProxyCommand podman exec -i dev-env |' \
-    -e "s|^    UserKnownHostsFile .*|    UserKnownHostsFile \"$state/host_known_hosts\"|" \
-    "$state/ssh_config" > "$state/host_ssh_config"
+zep-dev sandbox ssh-config hcs-auth
+ssh openshell-hcs-auth.default
 ```
 
-Leave the proxy's `--known-hosts` argument unchanged: it refers to the copy
-inside dev-env. In the desktop's `~/.ssh/config`, use this include **instead of**
-the dev-env one, before any Host block:
-
-```sshconfig
-Include ~/.local/state/zep-dev/sandboxes/*/host_ssh_config
-```
-
-Test `ssh openshell-hcs-auth.default` on the desktop. In local VS Code User
-settings set `remote.SSH.localServerDownload` to `always`, then connect with
-Remote-SSH. Repeat the dev-env steps after recreating the Sandbox.
+`ssh-config` writes the file and prints the same block. Use the alias on its
+`Host` line in Remote-SSH. Set `remote.SSH.localServerDownload` to `always`
+in local VS Code settings so the Host downloads the server. No per-Sandbox
+key copying or proxy edits are needed.
 
 ## GitHub and Nexus
 
@@ -131,22 +163,23 @@ entry must contain inline `auth`. If you use a credential helper, set `GITHUB_TO
 plain text or a single `${env.NAME}` reference. For encrypted passwords or other
 expressions, set both variables directly.
 
-zep-dev no longer reads `~/.config/zep-dev/credentials/`.
-
-Each Sandbox gets GitHub, Nexus and all non-`zep-dev-` providers on the gateway. The repository selection limits the initial checkouts, not provider access.
+Each Sandbox gets GitHub, Nexus and all providers on the gateway whose names
+do not start with `zep-dev-`. The repository selection limits the initial
+checkouts, not provider access.
 
 Destroying a Sandbox does not remove its providers. To replace a credential, first retire
-Sandboxes using that shared provider. Run `openshell -g zep-dev provider list`, then
-`openshell -g zep-dev provider delete NAME` for the affected provider only. The next
+Sandboxes using that shared provider. Using the [OpenShell CLI](#sandbox-image-and-gateway), run
+`"$openshell" -g zep-dev provider list`, then
+`"$openshell" -g zep-dev provider delete NAME` for the affected provider only. The next
 `zep-dev sandbox create` reads the replacement credential.
 
 ## LiteLLM
 
 For Neara, use harness on the Host to register the provider. Neither the Sandbox
-nor the image build runs harness. In Bash, before creating the first Sandbox:
+nor the image build runs harness. With `harness`, `jq` and Python 3 on the Host,
+use Bash and the [OpenShell CLI](#sandbox-image-and-gateway) before creation:
 
 ```bash
-openshell="$HOME/.local/share/zep-dev/openshell/0.1.12/bin/openshell"
 "$openshell" -g zep-dev provider list
 ```
 
@@ -190,7 +223,7 @@ limits access to `/opt/agents/bin/*`. Wait until no Sandbox needs the old
 harness interpreter or versioned executable paths: a global update can affect
 attached Sandboxes at their next provider sync.
 
-In dev-env, export the registered profile and edit **only** its `binaries`
+On the Host, export the registered profile and edit **only** its `binaries`
 entry. Keep its `id` and `resource_version`; the repository file does not
 contain the gateway's revision. Review the change before applying it. Use
 `update`, not `import` or `lint`: OpenShell 0.1.12 checks for an unused ID

@@ -75,8 +75,8 @@ def sandbox() -> None:
     is_flag=False,
     flag_value=".",
     type=click.Path(path_type=Path),
-    help="Mount the Host working tree read-write, including .git and ignored files;"
-    " repeatable. Without a value, use the current repository",
+    help="Mount a Host directory read-write at its absolute path, including all contents;"
+    " repeatable. Without a value, use the current directory",
 )
 @click.option(
     "--worktree",
@@ -153,8 +153,8 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="Open a login shell in the Clone, Bind or Worktree for the current Host repository"
-    " if available. Otherwise start in HOME.",
+    help="Open a login shell in the current directory inside a Bind, otherwise in the"
+    " matching Clone or Worktree, or HOME.",
 )
 @existing_sandbox_argument
 def shell_command(name: SandboxName) -> None:

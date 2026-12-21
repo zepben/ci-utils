@@ -95,7 +95,7 @@ _ZEP_DEV_WRITES = (
 
 @dataclass(frozen=True)
 class Bind:
-    """A Host working tree mounted writable, including its Git metadata."""
+    """A Host directory mounted read-write at its absolute path in the Sandbox and VM."""
 
     source: Path
 
@@ -207,7 +207,7 @@ def parse_mount(entry: str, host_home: Path, cwd: Path | None) -> Mount:
     if len(rest) > 1:
         raise ValueError(
             "Mounts are always read-only and take no options;"
-            " --bind mounts a working tree read-write"
+            " --bind mounts a directory read-write"
         )
     expanded = expand_home(outer, str(host_home))
     if expanded is not None:
@@ -240,7 +240,7 @@ def expand_home(text: str, home: str) -> str | None:
 
 
 class RepositorySelection(BaseModel):
-    """The Host's recovery destinations, borrowed working trees and owned Worktrees."""
+    """The Host's recovery destinations, bound directories and owned Worktrees."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     clones: tuple[Path, ...]

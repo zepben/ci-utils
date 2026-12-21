@@ -1,7 +1,7 @@
 """Select Host repositories for a Sandbox and recover commits from Clones.
 
 Clones use Git's transport over OpenShell's SSH (gitsecurityboundary(7)). Binds instead
-share writable Host working trees, including .git. For Clones the Host pushes to refs/remotes/host/*
+share writable Host directories. For Clones the Host pushes to refs/remotes/host/*
 and refs/tags/* in the Sandbox repository and fetches into refs/remotes/NAME/* on the Host.
 The repository selection is Host state, never read back from the Sandbox.
 """
@@ -23,6 +23,7 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxHostPaths,
     SandboxName,
     Worktree,
+    overlaps,
 )
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import CommandResult, execute
@@ -200,10 +201,7 @@ def find_common_dir(path: Path) -> Path | None:
 
 
 def working_tree(path: Path) -> tuple[Path, Path]:
-    """Return the working tree root and Git common directory.
-
-    The root identifies a Bind; the common directory identifies a Clone.
-    """
+    """Return the working tree root and Git common directory."""
     # --show-toplevel fails in a bare repository too.
     located = run_git(
         "-C",
@@ -241,20 +239,18 @@ def checked_origin(path: Path) -> str | None:
 
 
 def resolve_bind(path: Path) -> Bind:
-    root, common_dir = working_tree(path)
-    metadata = root / ".git"
-    if metadata.is_symlink() or not metadata.is_dir() or common_dir != metadata:
-        raise ZepDevError(
-            f"Repository {root}: --bind requires a working tree with its own .git directory"
-        )
+    try:
+        source = path.resolve(strict=True)
+    except OSError as error:
+        raise ZepDevError(f"Cannot bind {path}: {error.strerror}") from error
+    if not source.is_dir():
+        raise ZepDevError(f"Cannot bind {path}: not a directory")
     # The VM shares a Bind at its own path; ":" separates entries of ZEP_DEV_HOST_PATH_DIRS.
-    if ":" in str(root):
+    if ":" in str(source):
         raise ZepDevError(
-            f"Repository {root}: cannot share a path containing ':' with the VM"
+            f"Cannot bind {source}: cannot share a path containing ':' with the VM"
         )
-    # A Bind exposes .git/config. Reject credentials in the origin even though we do not copy it.
-    checked_origin(root)
-    return Bind(root)
+    return Bind(source)
 
 
 def resolve(path: Path) -> HostRepository:
@@ -282,20 +278,20 @@ def resolve(path: Path) -> HostRepository:
 def _validate_selection(
     selection: RepositorySelection, paths: SandboxHostPaths
 ) -> None:
+    for source in selection.binds:
+        _check_selection_path(source)
     _validate_repository_names(selection)
     _validate_mount_overlaps(selection, paths)
 
 
 def _validate_repository_names(selection: RepositorySelection) -> None:
     names: set[str] = set()
-    for root in selection.binds:
-        _check_repository_path(root / ".git")
     # A Bind is mounted at its Host path, so only Clones and Worktrees use ~/git/<name>.
     for common_dir in (
         *selection.clones,
         *(tree.common_dir for tree in selection.worktrees),
     ):
-        _check_repository_path(common_dir)
+        _check_selection_path(common_dir)
         # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
         name = sandbox_repository_name(common_dir)
         if name in names:
@@ -305,9 +301,9 @@ def _validate_repository_names(selection: RepositorySelection) -> None:
         names.add(name)
 
 
-def _check_repository_path(common_dir: Path) -> None:
-    if not common_dir.is_absolute() or ".." in common_dir.parts:
-        raise ZepDevError(f"Invalid repository path: {common_dir}")
+def _check_selection_path(path: Path) -> None:
+    if not path.is_absolute() or ".." in path.parts:
+        raise ZepDevError(f"Invalid selection path: {path}")
 
 
 def _validate_mount_overlaps(
@@ -329,7 +325,7 @@ def _validate_mount_overlaps(
         writable.extend((tree.directory, tree.common_dir))
     for root in writable:
         for other in protected:
-            if root.is_relative_to(other) or other.is_relative_to(root):
+            if overlaps(root, other):
                 raise ZepDevError(f"Cannot share {root}: overlaps {other}")
         protected.append(root)
 

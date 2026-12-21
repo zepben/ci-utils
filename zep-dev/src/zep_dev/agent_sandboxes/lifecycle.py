@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NoReturn, assert_never
 
 from zep_dev.agent_sandboxes import (
@@ -401,9 +401,8 @@ def _shell_directory(paths: SandboxHostPaths, cwd: Path) -> SandboxPath:
     if not paths.repositories.is_file():
         return SANDBOX_HOME
     selected = repositories.recorded(paths)
-    for root in selected.binds:
-        if cwd.is_relative_to(root):
-            return Bind(root).target
+    if any(cwd.is_relative_to(root) for root in selected.binds):
+        return SandboxPath(PurePosixPath(cwd))
     if selected.clones or selected.worktrees:
         common_dir = repositories.find_common_dir(cwd)
         if common_dir is not None and (

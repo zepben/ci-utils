@@ -347,9 +347,6 @@ def test_origin_credentials_are_neither_copied_nor_reported(
     with pytest.raises(ZepDevError, match="credentials") as error:
         repositories.resolve(host_repository)
     assert "secret" not in str(error.value)
-    with pytest.raises(ZepDevError, match="credentials") as error:
-        repositories.resolve_bind(host_repository)
-    assert "secret" not in str(error.value)
 
 
 def test_the_sandboxs_github_origin_resolves_to_https(
@@ -416,7 +413,6 @@ def test_inherited_git_paths_cannot_redirect_the_selected_repository(
     monkeypatch.setenv("GIT_COMMON_DIR", str(other / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(other))
 
-    assert repositories.resolve_bind(host_repository) == Bind(host_repository)
     assert repositories.resolve(host_repository).common_dir == host_repository / ".git"
     assert repositories.find_common_dir(host_repository) == host_repository / ".git"
 
@@ -427,52 +423,50 @@ def test_the_requested_directory_must_be_inside_the_discovered_working_tree(
     other = init_repository(tmp_path / "other")
     git("config", "core.worktree", str(other), cwd=host_repository)
     with pytest.raises(ZepDevError, match="outside the working tree"):
-        repositories.resolve_bind(host_repository)
+        repositories.resolve(host_repository)
 
 
-@pytest.mark.parametrize("detached", [True, False], ids=["detached", "unborn"])
-def test_bind_needs_neither_a_branch_nor_an_identity(
-    host_repository: Path, tmp_path: Path, detached: bool
+def test_bind_resolves_symlinks_without_widening_to_the_repository_root(
+    host_repository: Path, tmp_path: Path
 ) -> None:
-    if detached:
-        root = host_repository
-        git("switch", "-q", "--detach", cwd=root)
-        git("config", "--unset", "user.email", cwd=root)
-    else:
-        root = init_repository(tmp_path / "empty")
-    (root / "src").mkdir()
+    src = host_repository / "src"
+    src.mkdir()
     link = tmp_path / "alias"
-    link.symlink_to(root / "src")
-    assert repositories.resolve_bind(link) == Bind(root)
+    link.symlink_to(src)
+    assert repositories.resolve_bind(link) == Bind(src)
+
+
+def test_bind_does_not_inspect_git_metadata(host_repository: Path) -> None:
+    git(
+        "remote",
+        "set-url",
+        "origin",
+        "https://secret@example.org/repo",
+        cwd=host_repository,
+    )
+    assert repositories.resolve_bind(host_repository) == Bind(host_repository)
+
+
+def test_bind_requires_an_existing_directory(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    with pytest.raises(ZepDevError, match="Cannot bind"):
+        repositories.resolve_bind(source)
+    source.touch()
+    with pytest.raises(ZepDevError, match="not a directory"):
+        repositories.resolve_bind(source)
 
 
 def test_bind_refuses_a_path_the_vm_cannot_share(tmp_path: Path) -> None:
-    root = init_repository(tmp_path / "a:b")
+    root = tmp_path / "a:b"
+    root.mkdir()
     with pytest.raises(ZepDevError, match="containing ':'"):
         repositories.resolve_bind(root)
-
-
-def test_bind_refuses_a_linked_worktree(host_repository: Path, tmp_path: Path) -> None:
-    other = tmp_path / "feature"
-    git("worktree", "add", "-q", "-b", "feature", str(other), cwd=host_repository)
-    with pytest.raises(ZepDevError, match="own .git directory"):
-        repositories.resolve_bind(other)
-
-
-def test_bind_refuses_a_symlinked_git_directory(
-    host_repository: Path, tmp_path: Path
-) -> None:
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    (tree / ".git").symlink_to(host_repository / ".git")
-    with pytest.raises(ZepDevError, match="own .git directory"):
-        repositories.resolve_bind(tree)
 
 
 def test_bind_cannot_expose_clone_git_metadata(
     host_repository: Path, operational_paths: SandboxHostPaths
 ) -> None:
-    outer = init_repository(host_repository.parent)
+    outer = host_repository.parent
     with pytest.raises(ZepDevError, match="overlaps"):
         repositories.resolve_selection(operational_paths, (host_repository,), (outer,))
 
@@ -481,8 +475,9 @@ def test_bind_cannot_expose_clone_git_metadata(
 def test_overlapping_binds_are_refused_in_either_order(
     tmp_path: Path, operational_paths: SandboxHostPaths, reverse: bool
 ) -> None:
-    outer = init_repository(tmp_path / "outer")
-    inner = init_repository(outer / "inner")
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
     binds = (inner, outer) if reverse else (outer, inner)
     with pytest.raises(ZepDevError, match="overlaps"):
         repositories.resolve_selection(operational_paths, (), binds)
@@ -496,7 +491,8 @@ def test_bind_cannot_overlap_host_state_in_either_direction(
 ) -> None:
     state = tmp_path / "state" / "zep-dev"
     paths = SandboxHostPaths(state / "sandboxes/test")
-    root = init_repository(state / "repo" if inside else state.parent)
+    root = state / "dir" if inside else state.parent
+    root.mkdir(parents=True)
     with pytest.raises(ZepDevError, match="overlaps"):
         repositories.resolve_selection(paths, (), (root,))
 
@@ -526,7 +522,13 @@ def test_existing_sandboxes_have_only_clones(
 
 @pytest.mark.parametrize(
     "record",
-    ['{"binds": []}', '{"clones": []}', "{", '{"clones": ["relative"], "binds": []}'],
+    [
+        '{"binds": []}',
+        '{"clones": []}',
+        "{",
+        '{"clones": ["relative"], "binds": []}',
+        '{"clones": [], "binds": ["relative"]}',
+    ],
 )
 def test_invalid_selection_is_not_an_empty_selection(
     operational_paths: SandboxHostPaths, record: str

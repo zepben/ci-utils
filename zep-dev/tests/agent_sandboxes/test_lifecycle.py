@@ -773,7 +773,7 @@ def test_mixed_selection_recovers_only_clones(
     assert git("remote", cwd=bound) == ""
 
 
-def test_shell_uses_only_the_bound_working_tree_not_its_other_worktrees(
+def test_shell_preserves_the_current_directory_inside_each_bind(
     fake_openshell: FakeOpenShell,
     host_repository: Path,
     tmp_path: Path,
@@ -781,16 +781,26 @@ def test_shell_uses_only_the_bound_working_tree_not_its_other_worktrees(
     replaced: list[list[str]],
 ) -> None:
     fake_openshell.providers |= OURS
-    other = tmp_path / "other"
-    git("worktree", "add", "-q", "-b", "feature", str(other), cwd=host_repository)
-    src = host_repository / "src"
-    src.mkdir()
-    create(binds=(src,))
-    for directory in (src, other):
+    projects = host_repository.parent
+    worktmp = tmp_path / "worktmp"
+    worktmp.mkdir()
+    create(binds=(projects, worktmp))
+    assert fake_openshell.created[HCS].binds == (Bind(projects), Bind(worktmp))
+
+    experiment = worktmp / "experiment"
+    experiment.mkdir()
+    for directory in (projects, host_repository, experiment, tmp_path):
         monkeypatch.chdir(directory)
         with pytest.raises(SystemExit):
             lifecycle.shell(HCS, ignore)
-    assert [args[-1] for args in replaced] == [str(host_repository), "/home/dev"]
+    assert [args[-1] for args in replaced] == [
+        str(projects),
+        str(host_repository),
+        str(experiment),
+        "/home/dev",
+    ]
+    lifecycle.destroy(HCS, discard=False, progress=ignore)
+    assert experiment.is_dir() and host_repository.is_dir()
 
 
 def test_bind_may_share_a_name_with_a_clone(

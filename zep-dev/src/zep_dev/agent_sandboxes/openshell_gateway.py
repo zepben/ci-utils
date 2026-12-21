@@ -3,7 +3,6 @@
 import os
 import socket
 import subprocess
-import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
@@ -258,7 +257,4 @@ def ensure_profiles(gateway: Gateway, kinds: Iterable[ProviderKind]) -> None:
         profile, document = kind.profile()
         if profile in existing:
             continue
-        with tempfile.TemporaryDirectory(prefix="zep-dev-profile-") as directory:
-            path = Path(directory) / f"{kind.name}-provider-profile.yaml"
-            path.write_text(document)
-            openshell.import_profile(gateway, path)
+        openshell.import_profile(gateway, document)

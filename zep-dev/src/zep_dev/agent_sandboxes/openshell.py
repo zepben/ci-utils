@@ -7,8 +7,10 @@ stdout carries only data.
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -295,10 +297,73 @@ def profile_ids(gateway: Gateway) -> set[str]:
     return {profile.id for profile in profiles}
 
 
-def import_profile(gateway: Gateway, path: Path) -> None:
-    run_quiet(
-        *gateway.command("provider", "profile", "import", "-f", str(path), "--global"),
+def import_profile(gateway: Gateway, document: str) -> None:
+    with _profile_file(document) as path:
+        run_quiet(
+            *gateway.command(
+                "provider", "profile", "import", "-f", str(path), "--global"
+            ),
+        )
+
+
+class ProfileEndpoint(_Response):
+    host: str
+    port: int
+
+
+class ExportedProfile(_Response):
+    resource_version: int
+    endpoints: list[ProfileEndpoint] = []
+
+
+def export_profile(gateway: Gateway, profile: str) -> ExportedProfile:
+    return ExportedProfile.model_validate_json(
+        _json(gateway, "provider", "profile", "export", profile, "--global")
     )
+
+
+def update_profile(gateway: Gateway, profile: str, document: str) -> None:
+    """The document must carry the exported resource_version: the gateway refuses a stale one."""
+    with _profile_file(document) as path:
+        run_quiet(
+            *gateway.command(
+                "provider", "profile", "update", profile, "-f", str(path), "--global"
+            ),
+        )
+
+
+@contextmanager
+def _profile_file(document: str) -> Iterator[Path]:
+    """OpenShell reads profiles only from files. JSON is YAML too."""
+    with tempfile.TemporaryDirectory(prefix="zep-dev-profile-") as directory:
+        path = Path(directory) / "profile.yaml"
+        path.write_text(document)
+        yield path
+
+
+def delete_profile(gateway: Gateway, profile: str) -> None:
+    run_quiet(*gateway.command("provider", "profile", "delete", profile, "--global"))
+
+
+def delete_provider(gateway: Gateway, name: str) -> None:
+    run_quiet(*gateway.command("provider", "delete", name))
+
+
+def sandbox_providers(gateway: Gateway, name: str) -> list[str]:
+    """Only the first page, of 100: a missed provider is attached again, and OpenShell refuses."""
+    providers = _ProviderList.model_validate_json(
+        _json(gateway, "sandbox", "provider", "list", name)
+    )
+    return [provider.name for provider in providers.providers]
+
+
+def attach_provider(gateway: Gateway, name: str, provider: str) -> None:
+    """Without --wait, like profile updates: the Sandbox applies it within seconds."""
+    run_quiet(*gateway.command("sandbox", "provider", "attach", name, provider))
+
+
+def detach_provider(gateway: Gateway, name: str, provider: str) -> None:
+    run_quiet(*gateway.command("sandbox", "provider", "detach", name, provider))
 
 
 def run_quiet(*args: str, env: Mapping[str, str] | None = None) -> str:

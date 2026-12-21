@@ -116,6 +116,25 @@ If a selected repository is missing or incomplete, normal destruction can fail
 before fetching **any** branches. Recover your work from each repository first.
 Then destroy the Sandbox and create it again.
 
+## Reach another host
+
+When the Agent needs a host the Sandbox policy does not allow, find it in the denials,
+then allow it for every Sandbox. Running Sandboxes can reach it within about ten seconds.
+
+```sh
+zep-dev sandbox denials hcs-auth
+zep-dev sandbox endpoints allow foo.example bar.example:8443   # port 443 by default
+zep-dev sandbox endpoints list
+zep-dev sandbox endpoints remove bar.example:8443
+```
+
+Access is read-only, like the packaged hosts: downloads work, uploads are refused.
+The OpenShell gateway refuses an endpoint that conflicts with one already attached
+to a Sandbox. Allowing a listed endpoint or removing an unlisted one changes nothing.
+
+The gateway keeps the list, so a recreated gateway loses it. Propose hosts every Sandbox
+needs for [policy.yaml](../../src/zep_dev/resources/agent_sandboxes/policy.yaml) instead.
+
 ## Cleanup
 
 Stop writers first. `zep-dev sandbox destroy hcs-auth` checks for unfinished

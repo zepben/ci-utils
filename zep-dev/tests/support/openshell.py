@@ -1,11 +1,19 @@
+import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from pydantic import SecretStr
 
-from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
+from zep_dev.agent_sandboxes.openshell import (
+    ExportedProfile,
+    Gateway,
+    OpenShellSandbox,
+    ProfileEndpoint,
+    SandboxReport,
+)
 from zep_dev.agent_sandboxes.openshell_gateway import Progress
 from zep_dev.agent_sandboxes.spec import (
     DEFAULT_SANDBOX_IMAGE,
@@ -63,6 +71,10 @@ class FakeOpenShell:
     created: dict[str, CreatedSandbox] = field(default_factory=dict)
     providers: set[str] = field(default_factory=set)
     credentials: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Imported profiles by id: their resource version and endpoints, as (host, port).
+    profiles: dict[str, tuple[int, list[tuple[str, int]]]] = field(default_factory=dict)
+    # Providers attached to each Sandbox.
+    attached: dict[str, set[str]] = field(default_factory=dict)
     vm_startup_status: VmStartupStatus = VmReady()
     report_output: SandboxReport = SandboxReport({}, VmReady(), [])
     events: list[tuple[str, str]] = field(default_factory=list)
@@ -132,6 +144,7 @@ class FakeOpenShell:
             tuple(providers),
         )
         self.sandboxes[spec.name] = OpenShellSandbox(name=spec.name, phase="Ready")
+        self.attached[spec.name] = set(providers)
 
     def wait_until_ready(self, gateway: Gateway, name: SandboxName) -> None:
         self.record("wait-ready", name)
@@ -153,3 +166,53 @@ class FakeOpenShell:
     def delete_sandbox(self, gateway: Gateway, name: SandboxName) -> None:
         self.record("delete", name)
         del self.sandboxes[name]
+        self.attached.pop(name, None)
+
+    def profile_ids(self, gateway: Gateway) -> set[str]:
+        return set(self.profiles)
+
+    def export_profile(self, gateway: Gateway, profile: str) -> ExportedProfile:
+        version, endpoints = self.profiles[profile]
+        return ExportedProfile(
+            resource_version=version,
+            endpoints=[ProfileEndpoint(host=h, port=p) for h, p in endpoints],
+        )
+
+    def import_profile(self, gateway: Gateway, document: str) -> None:
+        imported = json.loads(document)
+        assert "resource_version" not in imported
+        self.record("import-profile", imported["id"])
+        assert imported["id"] not in self.profiles
+        self.profiles[imported["id"]] = (1, _endpoints(imported))
+
+    def update_profile(self, gateway: Gateway, profile: str, document: str) -> None:
+        updated = json.loads(document)
+        self.record("update-profile", profile)
+        version, _ = self.profiles[profile]
+        assert updated["resource_version"] == version, "stale resource_version"
+        self.profiles[profile] = (version + 1, _endpoints(updated))
+
+    def delete_profile(self, gateway: Gateway, profile: str) -> None:
+        self.record("delete-profile", profile)
+        del self.profiles[profile]
+
+    def delete_provider(self, gateway: Gateway, name: str) -> None:
+        self.record("delete-provider", name)
+        assert not any(name in providers for providers in self.attached.values())
+        self.providers.remove(name)
+
+    def sandbox_providers(self, gateway: Gateway, name: str) -> list[str]:
+        return sorted(self.attached[name])
+
+    def attach_provider(self, gateway: Gateway, name: str, provider: str) -> None:
+        self.record("attach", f"{name} {provider}")
+        assert provider in self.providers
+        self.attached[name].add(provider)
+
+    def detach_provider(self, gateway: Gateway, name: str, provider: str) -> None:
+        self.record("detach", f"{name} {provider}")
+        self.attached[name].remove(provider)
+
+
+def _endpoints(document: dict[str, Any]) -> list[tuple[str, int]]:
+    return [(e["host"], e["port"]) for e in document["endpoints"]]

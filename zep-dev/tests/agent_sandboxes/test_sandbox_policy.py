@@ -6,9 +6,8 @@ import yaml
 from zep_dev.agent_sandboxes import sandbox_policy
 from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS
 from zep_dev.agent_sandboxes.resources import resource
+from zep_dev.agent_sandboxes.sandbox_policy import READ_ONLY
 from zep_dev.agent_sandboxes.spec import Bind
-
-READ_ONLY = {"protocol": "rest", "access": "read-only", "enforcement": "enforce"}
 
 
 def read_write(binds: Sequence[Bind] = ()) -> list[str]:

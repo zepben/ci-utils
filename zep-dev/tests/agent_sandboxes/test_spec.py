@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes.spec import (
     SANDBOX_ENVIRONMENT,
+    AllowedEndpoint,
     Mount,
     SandboxImage,
     SandboxPath,
@@ -16,6 +17,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmStarting,
     VmStartupStatus,
     agent_name,
+    allowed_endpoint,
     check_mount_targets,
     parse_mount,
     sandbox_host_paths,
@@ -263,3 +265,29 @@ def test_mounts_side_by_side_are_allowed() -> None:
 def test_an_agent_name_must_be_one_executable_filename(name: str) -> None:
     with pytest.raises(ValueError, match="Agent name"):
         agent_name(name)
+
+
+@pytest.mark.parametrize(
+    ("value", "endpoint"),
+    [
+        ("foo.example", AllowedEndpoint("foo.example", 443)),
+        ("foo.example:8443", AllowedEndpoint("foo.example", 8443)),
+        ("*.foo.example", AllowedEndpoint("*.foo.example", 443)),
+    ],
+)
+def test_an_allowed_endpoint_defaults_to_port_443(
+    value: str, endpoint: AllowedEndpoint
+) -> None:
+    assert allowed_endpoint(value) == endpoint
+
+
+def test_an_allowed_endpoint_is_written_host_colon_port() -> None:
+    assert str(AllowedEndpoint("foo.example", 443)) == "foo.example:443"
+
+
+@pytest.mark.parametrize(
+    "value", ["", ":443", "foo.example:", "foo:abc", "foo:0", "foo:65536"]
+)
+def test_an_allowed_endpoint_needs_a_host_and_a_valid_port(value: str) -> None:
+    with pytest.raises(ValueError, match="must be HOST or HOST:PORT"):
+        allowed_endpoint(value)

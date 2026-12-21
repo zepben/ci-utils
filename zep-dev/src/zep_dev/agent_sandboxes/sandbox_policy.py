@@ -13,6 +13,11 @@ from zep_dev.agent_sandboxes.spec import (
     host_path_directories,
 )
 
+# Settings of every endpoint in policy.yaml and of every allowed endpoint. Inspected, so a CDN address
+# reaches only its own host; read-only, so nothing can be pushed or uploaded with an account of the
+# Agent's own.
+READ_ONLY = {"protocol": "rest", "access": "read-only", "enforcement": "enforce"}
+
 
 def render(binds: Sequence[Bind] = (), worktrees: Sequence[Worktree] = ()) -> str:
     """The packaged policy, with the runtime directory and the VM memory directory made writable.

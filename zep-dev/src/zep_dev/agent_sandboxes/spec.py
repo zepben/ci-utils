@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Annotated, NewType, Self
+from typing import Annotated, NamedTuple, NewType, Self, override
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -112,6 +112,29 @@ def sandbox_name(value: str) -> SandboxName:
             " digits and single hyphens, starting and ending with a letter or digit"
         )
     return SandboxName(value)
+
+
+class AllowedEndpoint(NamedTuple):
+    """A host and port every Sandbox may read, beyond the Sandbox policy."""
+
+    host: str
+    port: int
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.host}:{self.port}"
+
+
+def allowed_endpoint(value: str) -> AllowedEndpoint:
+    """HOST or HOST:PORT, port 443 by default. The OpenShell gateway validates the host."""
+    host, separator, port = value.rpartition(":")
+    if not separator:
+        host, port = value, "443"
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(
+            f"Endpoint {value!r} must be HOST or HOST:PORT, with a port from 1 to 65535"
+        )
+    return AllowedEndpoint(host, int(port))
 
 
 class Worktree(BaseModel):

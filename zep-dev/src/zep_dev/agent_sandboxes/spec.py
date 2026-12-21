@@ -25,11 +25,12 @@ VM_MACHINE = "vm"
 VM_MEMORY_DIR = SandboxPath(PurePosixPath("/var/lib/zep-dev/vm-memory"))
 
 # The Sandbox image's side of the contract (ci-utils sandbox-image/Containerfile): its user,
-# HOME, user-owned ~/git and runtime directory, its ENV and VM packages, and a JDK's keytool,
-# with which the VM keeper builds a trust store at every start. An image carries the contract's
-# number in this label; change both together.
+# HOME, user-owned ~/git, runtime directory, Agent directory on PATH, ENV, VM packages and
+# a JDK's keytool, with which the VM keeper builds a trust store at every start. An image
+# carries the contract's number in this label; change both together.
 SANDBOX_IMAGE_LABEL = "com.zepben.zep-dev.sandbox-image"
-SANDBOX_IMAGE_CONTRACT = "2"
+SANDBOX_IMAGE_CONTRACT = "3"
+AGENT_BIN = SandboxPath(PurePosixPath("/opt/agents/bin"))
 DEFAULT_SANDBOX_IMAGE = f"localhost/zep-dev-sandbox:{SANDBOX_IMAGE_CONTRACT}"
 # Every Developer is this user in a Sandbox: the OpenShell gateway maps the Developer's own uid
 # to it (userns keep-id:uid=1000).
@@ -139,6 +140,18 @@ def overlaps(a: PurePath, b: PurePath) -> bool:
     return a.is_relative_to(b) or b.is_relative_to(a)
 
 
+AgentName = NewType("AgentName", str)
+
+
+def agent_name(name: str) -> AgentName:
+    """The command name is also a single filename in the snapshot directory."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name):
+        raise ValueError(
+            f"Invalid Agent name {name!r}: expected one executable filename"
+        )
+    return AgentName(name)
+
+
 @dataclass(frozen=True)
 class Mount:
     """A Host file or directory mounted read-only in the Sandbox. Only Binds are writable."""
@@ -185,7 +198,7 @@ def parse_mount(entry: str, host_home: Path, cwd: Path | None) -> Mount:
             "Mounts are always read-only and take no options;"
             " --bind mounts a working tree read-write"
         )
-    expanded = _expand(outer, str(host_home))
+    expanded = expand_home(outer, str(host_home))
     if expanded is not None:
         source = Path(posixpath.normpath(expanded))
     elif cwd is not None and outer:
@@ -198,7 +211,7 @@ def parse_mount(entry: str, host_home: Path, cwd: Path | None) -> Mount:
                 f"{source} is outside {host_home}; give its Sandbox path: {outer}:~/PATH"
             )
         return Mount(source, SandboxPath(SANDBOX_HOME / source.relative_to(host_home)))
-    target = _expand(rest[0], str(SANDBOX_HOME))
+    target = expand_home(rest[0], str(SANDBOX_HOME))
     if target is None:
         raise ValueError(
             f"its Sandbox path {rest[0]!r} must be absolute or start with ~/"
@@ -206,7 +219,7 @@ def parse_mount(entry: str, host_home: Path, cwd: Path | None) -> Mount:
     return Mount(source, SandboxPath(PurePosixPath(posixpath.normpath(target))))
 
 
-def _expand(text: str, home: str) -> str | None:
+def expand_home(text: str, home: str) -> str | None:
     """An absolute path, or one under home for `~` and `~/...`; None for anything else."""
     if text == "~":
         return home
@@ -236,6 +249,10 @@ class SandboxHostPaths:
         return self.directory.parent.parent
 
     @property
+    def agents(self) -> Path:
+        return self.directory / "agents"
+
+    @property
     def ssh_config(self) -> Path:
         """OpenShell's SSH Host block for the Sandbox, as `sandbox ssh-config` prints it."""
         return self.directory / "ssh_config"
@@ -261,7 +278,7 @@ def sandboxes_directory(environ: Mapping[str, str]) -> Path:
 
 
 def sandboxes_config_path(environ: Mapping[str, str]) -> Path:
-    """The Developer's sandboxes.yaml, which lists the standard Mounts."""
+    """The Developer's sandboxes.yaml, which lists the Agents and standard Mounts."""
     return (
         _xdg_directory(environ, "XDG_CONFIG_HOME", ".config") / "zep-dev/sandboxes.yaml"
     )

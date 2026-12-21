@@ -22,6 +22,7 @@ Developer's Agent providers or install the Podman host's KVM CDI specification.
 | --- | --- | --- |
 | Sandbox existence and phase | OpenShell gateway | OpenShell sandbox lifecycle operations |
 | Sandbox spec | Name on the gateway, image and VM memory in the Sandbox environment | Fixed at creation |
+| Agent snapshots | `agents/` in the Sandbox's operational directory on the Host | Copied at creation; removed at destruction |
 | Repository selection | Sandbox's operational directory on the Host | Fixed at creation; destruction removes the directory |
 | Cloned branches and working tree | Sandbox repository | Git and filesystem operations inside the Sandbox |
 | Bound branches and working tree | Host repository | Git and filesystem operations on either side |
@@ -39,10 +40,10 @@ Upstream and downstream describe contract direction, as in the
 | --- | --- | --- |
 | OpenShell v0.1.12: CLI, gateway, Podman driver, supervisor | Upstream | We conform to its CLI, its JSON and YAML formats and its terms, at one pinned version. `openshell.py` and `openshell_gateway.py` translate between the Sandbox model and OpenShell. |
 | Podman, podman machine, QEMU, KVM, gvproxy, virtiofsd | Upstream | Used inside the Sandbox by the VM keeper. |
-| [Sandbox image](../../../sandbox-image/Containerfile) | Upstream | Provides the `dev` user, Agents, toolchain, VM disk and QEMU wrapper. |
+| [Sandbox image](../../../sandbox-image/Containerfile) | Upstream | Provides the `dev` user, protected Agent mount point, toolchain, VM disk and QEMU wrapper. |
 | Git and SSH | Upstream | Transfer commits for Clones over OpenShell SSH. Binds need no Git transfer. |
 | GitHub and Nexus | Upstream | Read through the corresponding OpenShell provider profiles. |
-| Agents, harness | Downstream | Run inside a Sandbox and rely on its environment: `CONTAINER_HOST` for the VM's Podman, `KIND_EXPERIMENTAL_PROVIDER=podman`. |
+| Agents | Downstream | Run inside a Sandbox and rely on its environment: `CONTAINER_HOST` for the VM's Podman, `KIND_EXPERIMENTAL_PROVIDER=podman`. |
 | The Developer's SSH client, VS Code Remote-SSH | Downstream | Consume the `ssh-config` block. |
 | [Development Environments](../development_environments/context.md) | Separate bounded context | Neither context imports the other. Agents create Environments inside a Sandbox; this context never creates or reads one. |
 | [CI](../ci/context.md) | Separate bounded context | No relationship. |
@@ -80,7 +81,8 @@ Tests: `test_sandbox_image.py`, `test_spec.py`,
 - `sandbox_image.resolve` checks the local image contract label and records the
   immutable ID. OpenShell runs that ID. `spec.py` and the Containerfile agree on
   uid 1000, `/home/dev`, the runtime directory and the VM disk environment variable.
-  Image contract 2 requires `~/git` owned by `dev` before Podman creates Bind
+  Contract 3 adds an empty `/opt/agents/bin` after system tools on PATH. The image
+  still requires `~/git` owned by `dev` before Podman creates Bind
   destinations, or the parent is root-owned and sibling Clones fail.
 - The Containerfile pins the x86-64 QEMU disk by digest. Keep the disk compatible
   with the Podman minor version in Fedora. The QEMU wrapper uses the VM memory
@@ -132,6 +134,22 @@ Tests: `test_openshell_gateway.py`, `test_openshell.py`.
   `OPENSHELL_*` settings are excluded. Its state and configuration are separate
   from the CLI's. Generate certificates in that environment because `generate-certs`
   also registers a CLI gateway named `openshell` in `$XDG_CONFIG_HOME`.
+
+### Agent snapshots
+
+Tests: `test_config.py`, `test_agents.py`, `test_spec.py`, `test_lifecycle.py`, `test_openshell.py`.
+
+- Read `agents` and `mounts` from the Developer's `sandboxes.yaml` once at creation.
+  No Agents are required by default. Each configured Agent must name a readable,
+  executable regular file outside zep-dev state. Resolve symlinks on the Host.
+- Snapshot each executable under its configured name before recording Worktrees.
+  Check the opened source against preflight before and after copying, using the same
+  descriptor for the copy. Remove incomplete snapshots if any copy fails.
+  The copies must have independent inodes: Podman relabels them, and Host upgrades
+  must not change them. Never execute the selected programs on the Host.
+- Mount only the snapshots directory read-only at `/opt/agents/bin` when nonempty.
+  Ordinary Mounts must still target paths inside HOME and cannot expose zep-dev state.
+  Provider profiles, not Agent selection, define which programs can use credentials.
 
 ### Providers and creation
 
@@ -303,6 +321,7 @@ require the Developer to finish cleanup with `destroy` before reusing the name.
 create NAME [--clone [PATH]]... [--bind [PATH]]... [--worktree [PATH]]... [--enter]
   ensure_running       resolve the pinned tools, start or check the gateway
   preflight            resolve inputs and plan providers
+  snapshot_agents      copy selected Host executables, if any
   record               write the complete selection on the Host
   worktree             create locked Host checkouts, retaining all branches
   create_sandbox       missing providers, policy, image ID, mounts, environment and keeper
@@ -319,6 +338,8 @@ create NAME [--clone [PATH]]... [--bind [PATH]]... [--worktree [PATH]]... [--ent
 | `spec.py` | Configuration | Sandbox spec, layout, VM status; no I/O |
 | `lifecycle.py` | Workflow | Creation, checks and fetches before destruction, command ordering |
 | `cli.py` | CLI | Parses arguments, prints results |
+| `config.py`, `mounts.py` | Integration | Read the Developer's Sandbox configuration and select read-only Mounts |
+| `agents.py` | Integration | Resolve and snapshot Agent executables |
 | `host_files.py` | Integration | Private, atomic replacement of Host state and credentials |
 | `repositories.py` | Integration | Repository selection, Git over SSH and checks before destruction |
 | `worktrees.py` | Integration | Plan, create, verify and remove managed Git worktrees |

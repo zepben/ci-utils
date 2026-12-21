@@ -15,7 +15,9 @@ zep-dev sandbox create hcs-auth --clone --enter
 
 ```sh
 # Sandbox: have the Agent commit on auth-check
-harness run --via-proxy claudecode
+ANTHROPIC_BASE_URL=https://litellm.int.neara.dev \
+  ANTHROPIC_AUTH_TOKEN="${NEARA_HARNESS_API_KEY:?missing OpenShell provider}" \
+  CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 /opt/agents/bin/claude
 ```
 
 `exit` returns to dev-env. Review and merge each repo separately.

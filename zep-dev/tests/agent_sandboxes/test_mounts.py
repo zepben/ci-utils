@@ -3,6 +3,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from zep_dev.agent_sandboxes.config import read_config
 from zep_dev.agent_sandboxes.mounts import select_mounts
 from zep_dev.agent_sandboxes.spec import (
     Mount,
@@ -20,24 +21,11 @@ def paths() -> SandboxHostPaths:
 
 
 def select(paths: SandboxHostPaths, *ad_hoc: str) -> tuple[Mount, ...]:
-    return select_mounts(paths, os.environ, ad_hoc, Path.cwd())
+    return select_mounts(paths, read_config(os.environ), ad_hoc, Path.cwd())
 
 
 def at(path: str) -> SandboxPath:
     return SandboxPath(PurePosixPath(path))
-
-
-def test_without_sandboxes_yaml_there_are_no_standard_mounts(
-    paths: SandboxHostPaths,
-) -> None:
-    assert select(paths) == ()
-
-
-def test_an_empty_sandboxes_yaml_has_no_mounts(
-    paths: SandboxHostPaths, sandboxes_config: Path
-) -> None:
-    sandboxes_config.write_text("")
-    assert select(paths) == ()
 
 
 def test_ad_hoc_mounts_are_added_to_the_standard_mounts(
@@ -113,17 +101,6 @@ def test_a_relative_path_in_sandboxes_yaml_is_refused_naming_the_file(
 ) -> None:
     sandboxes_config.write_text("mounts: [notes]\n")
     with pytest.raises(ZepDevError, match=f"in {sandboxes_config}: .*absolute"):
-        select(paths)
-
-
-@pytest.mark.parametrize(
-    "text", ["mounts: [~/a]\nextra: 1\n", "mounts: ~/a\n", "mounts: [\n", "- ~/a\n"]
-)
-def test_an_invalid_sandboxes_yaml_is_refused_naming_it(
-    paths: SandboxHostPaths, sandboxes_config: Path, text: str
-) -> None:
-    sandboxes_config.write_text(text)
-    with pytest.raises(ZepDevError, match=f"Cannot read {sandboxes_config}"):
         select(paths)
 
 

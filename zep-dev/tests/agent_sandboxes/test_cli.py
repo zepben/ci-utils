@@ -62,7 +62,7 @@ def test_create_passes_parsed_options(monkeypatch: pytest.MonkeyPatch) -> None:
             "worktree_paths": (Path("../c"), Path(".")),
             "mounts": ("~/a",),
             "vm_memory": VmMemory(gib=12),
-            "image": "localhost/zep-dev-sandbox:2",
+            "image": "localhost/zep-dev-sandbox:3",
             "enter": True,
         }
     ]

@@ -525,3 +525,23 @@ def test_sandbox_discovery_checks_later_pages_before_worktree_cleanup(
     assert openshell.find_sandbox(GATEWAY, SPEC.name) == openshell.OpenShellSandbox(
         name="hcs", phase="Ready"
     )
+
+
+def test_only_the_agent_snapshot_directory_is_mounted_read_only_outside_home() -> None:
+    args = create_arguments(
+        GATEWAY,
+        SPEC,
+        policy=Path("policy.yaml"),
+        agent_directory=Path("/state/hcs/agents"),
+        providers=(),
+        cpus=2,
+    )
+    config = json.loads(option_value(args, "--driver-config-json"))
+    _, mounted = config["podman"]["mounts"]
+    assert mounted == {
+        "type": "bind",
+        "source": "/state/hcs/agents",
+        "target": "/opt/agents/bin",
+        "read_only": True,
+        "selinux_label": "shared",
+    }

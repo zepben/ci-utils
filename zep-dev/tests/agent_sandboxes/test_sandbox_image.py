@@ -10,6 +10,7 @@ from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes import sandbox_image
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
+    AGENT_BIN,
     REPOSITORIES_DIR,
     RUNTIME_DIR,
     SANDBOX_ENVIRONMENT,
@@ -37,7 +38,7 @@ def test_missing_sandbox_image_is_refused(fake_execute: FakeExecuteFactory) -> N
 
 
 @pytest.mark.parametrize(
-    ("label", "found"), [("<no value>", "missing"), ("1", "'1'")], ids=["none", "other"]
+    ("label", "found"), [("<no value>", "missing"), ("2", "'2'")], ids=["none", "other"]
 )
 def test_image_without_this_zep_devs_contract_is_refused(
     fake_execute: FakeExecuteFactory, label: str, found: str
@@ -120,3 +121,10 @@ def test_github_credential_helper_sends_the_providers_placeholder(
     assert "username=x-access-token\n" in github.stdout
     assert "password=openshell:resolve:env:placeholder\n" in github.stdout
     assert fill("gitlab.com").returncode != 0
+
+
+def test_the_agent_directory_is_on_path_after_the_system_tools() -> None:
+    path = next(
+        line for line in containerfile().splitlines() if line.startswith("ENV PATH=")
+    )
+    assert path.index("/usr/bin") < path.index(str(AGENT_BIN))

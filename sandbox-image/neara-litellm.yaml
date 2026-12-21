@@ -1,7 +1,7 @@
 # The OpenShell provider profile for the LiteLLM gateway. The provider holds an offline Keycloak
 # session; OpenShell refreshes the access token and puts it in place of the Sandbox's placeholder
-# NEARA_HARNESS_API_KEY. Only the Agents under /opt/agents may use it: they are root-owned in the
-# Sandbox image, so a program the Agent writes cannot take their place.
+# NEARA_HARNESS_API_KEY. The Developer selects the Agents in /opt/agents/bin. The directory is
+# mounted read-only so the Sandbox cannot add or replace executables there.
 id: neara-litellm
 display_name: Neara LiteLLM gateway
 description: Keycloak bearer for the LiteLLM gateway, refreshed by the OpenShell gateway from an offline session
@@ -35,4 +35,4 @@ endpoints:
     access: read-write
     enforcement: enforce
 binaries:
-  - /opt/agents/**
+  - /opt/agents/bin/*

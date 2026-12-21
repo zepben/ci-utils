@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter
 
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
+    AGENT_BIN,
     VM_LOG,
     VM_MEMORY_DIR,
     VM_STATUS_FILE,
@@ -149,8 +150,9 @@ def driver_config(
     binds: Sequence[Bind] = (),
     worktrees: Sequence[Worktree] = (),
     mounts: Sequence[Mount] = (),
+    agent_directory: Path | None = None,
 ) -> DriverConfig:
-    """The VM memory tmpfs, writable working trees, shared Git metadata and read-only Mounts."""
+    """VM memory, writable working trees and Git metadata, read-only Mounts and Agent snapshots."""
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
@@ -167,6 +169,14 @@ def driver_config(
         BindMount(source=str(mount.source), target=str(mount.target), read_only=True)
         for mount in mounts
     ]
+    # Ordinary Mounts cannot expose zep-dev state or target paths outside HOME.
+    # Bind only the snapshots here, at the fixed Agent directory.
+    if agent_directory is not None:
+        read_only.append(
+            BindMount(
+                source=str(agent_directory), target=str(AGENT_BIN), read_only=True
+            )
+        )
     return DriverConfig(
         podman=PodmanDriverConfig(mounts=[memory, *writable, *read_only])
     )
@@ -180,6 +190,7 @@ def create_arguments(
     binds: Sequence[Bind] = (),
     worktrees: Sequence[Worktree] = (),
     mounts: Sequence[Mount] = (),
+    agent_directory: Path | None = None,
     providers: Sequence[str],
     cpus: int,
 ) -> list[str]:
@@ -206,7 +217,9 @@ def create_arguments(
             for argument in ("--env", f"{name}={value}")
         ),
         "--driver-config-json",
-        driver_config(spec, binds, worktrees, mounts).model_dump_json(),
+        driver_config(
+            spec, binds, worktrees, mounts, agent_directory
+        ).model_dump_json(),
         "--detach",
         "--",
         "sh",
@@ -308,6 +321,7 @@ def create_sandbox(
     binds: Sequence[Bind] = (),
     worktrees: Sequence[Worktree] = (),
     mounts: Sequence[Mount] = (),
+    agent_directory: Path | None = None,
     providers: Sequence[str],
     cpus: int,
 ) -> None:
@@ -318,6 +332,7 @@ def create_sandbox(
         binds=binds,
         worktrees=worktrees,
         mounts=mounts,
+        agent_directory=agent_directory,
         providers=providers,
         cpus=cpus,
     )
@@ -328,7 +343,7 @@ def create_sandbox(
         # when bind mounts were requested.
         if "enable_bind_mounts = true" in str(error):
             raise ZepDevError(
-                "The running OpenShell gateway does not allow Binds, Worktrees or Mounts."
+                "The running OpenShell gateway does not allow Binds, Worktrees, Mounts or Agent snapshots."
                 " Stop the zep-dev gateway when idle, then retry to load the updated configuration."
             ) from error
         raise

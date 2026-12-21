@@ -48,6 +48,7 @@ class CreatedSandbox:
     binds: tuple[Bind, ...]
     worktrees: tuple[Worktree, ...]
     mounts: tuple[Mount, ...]
+    agent_directory: Path | None
     policy: str
     providers: tuple[str, ...]
 
@@ -109,15 +110,19 @@ class FakeOpenShell:
         binds: Sequence[Bind] = (),
         worktrees: Sequence[Worktree] = (),
         mounts: Sequence[Mount] = (),
+        agent_directory: Path | None = None,
         providers: Sequence[str],
         cpus: int,
     ) -> None:
+        if agent_directory is not None:
+            assert agent_directory.is_dir() and any(agent_directory.iterdir())
         self.record("create", spec.name)
         self.created[spec.name] = CreatedSandbox(
             spec,
             tuple(binds),
             tuple(worktrees),
             tuple(mounts),
+            agent_directory,
             policy.read_text(),
             tuple(providers),
         )

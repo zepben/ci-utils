@@ -15,6 +15,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmReady,
     VmStarting,
     VmStartupStatus,
+    agent_name,
     check_mount_targets,
     parse_mount,
     sandbox_host_paths,
@@ -254,3 +255,11 @@ def test_mounts_side_by_side_are_allowed() -> None:
     check_mount_targets(
         [parsed("~/scripts"), parsed("~/scripts/bashrc:~/.bashrc.d/w.sh")]
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["", ".", "..", "../claude", "/tmp/claude", "a/b", "--help", "a b"]
+)
+def test_an_agent_name_must_be_one_executable_filename(name: str) -> None:
+    with pytest.raises(ValueError, match="Agent name"):
+        agent_name(name)

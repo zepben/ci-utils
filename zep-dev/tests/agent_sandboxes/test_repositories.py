@@ -446,6 +446,12 @@ def test_bind_needs_neither_a_branch_nor_an_identity(
     assert repositories.resolve_bind(link) == Bind(root)
 
 
+def test_bind_refuses_a_path_the_vm_cannot_share(tmp_path: Path) -> None:
+    root = init_repository(tmp_path / "a:b")
+    with pytest.raises(ZepDevError, match="containing ':'"):
+        repositories.resolve_bind(root)
+
+
 def test_bind_refuses_a_linked_worktree(host_repository: Path, tmp_path: Path) -> None:
     other = tmp_path / "feature"
     git("worktree", "add", "-q", "-b", "feature", str(other), cwd=host_repository)

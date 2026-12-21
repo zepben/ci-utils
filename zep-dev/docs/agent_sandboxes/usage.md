@@ -83,11 +83,15 @@ zep-dev rejects credentials in the first HTTP(S) fetch URL for `origin`. It does
 not scan additional URLs, push URLs, other remotes or files for secrets.
 
 Repeat any option for more repositories. Without a path, each selects the
-working tree containing the current directory. All appear under `~/git/<name>`
-in the Sandbox. Names must be unique. A Bind requires a real `.git` directory,
-not a linked worktree. The resolved path must refer to the same directory on
-the Podman host as in dev-env. Podman relabels the Host tree for shared SELinux
-access. Virtual environments and caches with absolute Host paths may need rebuilding.
+working tree containing the current directory. Clones and Worktrees appear under
+`~/git/<name>` in the Sandbox. A Bind appears at its Host path, so virtual
+environments and other files that record absolute paths work on both sides.
+Relative paths between a Bind and a Clone or Worktree, such as
+`../evolve-web-app`, do not resolve. Clone and Worktree names must be unique.
+A Bind requires a real `.git` directory, not a linked worktree, and a path
+without `:`. The
+resolved path must refer to the same directory on the Podman host as in dev-env.
+Podman relabels the Host tree for shared SELinux access.
 
 ## Another round
 

@@ -141,10 +141,10 @@ EOF
 }
 
 init_vm() {
-  # Keep the absolute paths recorded in .git files. Split only on colons, not spaces.
+  # Keep absolute paths valid: those in .git files, and those recorded inside Binds. Split only on colons, not spaces.
   set -f
   IFS=:
-  for dir in ${ZEP_DEV_WORKTREE_GIT_DIRS:-}; do set -- "$@" --volume "$dir:$dir"; done
+  for dir in ${ZEP_DEV_HOST_PATH_DIRS:-}; do set -- "$@" --volume "$dir:$dir"; done
   unset IFS
   set +f
   # Without SSL_CERT_FILE: podman machine init copies the file it names, OpenShell's 220 KB CA bundle, into the VM's
@@ -173,8 +173,9 @@ fi
 log "starting the VM"
 start_vm || fail "podman machine start"
 configure_vm || fail "configuring the VM's trust"
-# "$@" contains Bind and Worktree destinations with a trailing /. to enter each lazy virtiofs
-# submount on every boot. Otherwise a container mounting ~/git first gets permission denied.
+# "$@" contains Bind and Worktree destinations with a trailing /., entered on every boot so the VM is known to reach
+# each before it is ready. Worktree destinations are lazy virtiofs submounts of ~/git: otherwise a container mounting
+# ~/git first gets permission denied.
 if [ "$#" -gt 0 ]; then
   podman machine ssh "$machine" stat -- "$@" >/dev/null || fail "accessing Binds in the VM"
 fi

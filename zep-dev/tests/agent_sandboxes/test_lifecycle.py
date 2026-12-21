@@ -747,8 +747,8 @@ def test_bind_only_needs_no_clone_or_fetch_even_when_stopped(
     assert config.read_bytes() == before
     fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
     assert (
-        f"bind /home/dev/git/{host_repository.name} from {host_repository}"
-        in lifecycle.describe(HCS, ignore)
+        f"Selected:   bind {host_repository}"
+        in lifecycle.describe(HCS, ignore).splitlines()
     )
     lifecycle.destroy(HCS, discard=False, progress=ignore)
     assert "ssh-config" not in fake_openshell.operations()
@@ -790,18 +790,27 @@ def test_shell_uses_only_the_bound_working_tree_not_its_other_worktrees(
         monkeypatch.chdir(directory)
         with pytest.raises(SystemExit):
             lifecycle.shell(HCS, ignore)
-    assert [args[-1] for args in replaced] == [
-        f"/home/dev/git/{host_repository.name}",
-        "/home/dev",
-    ]
+    assert [args[-1] for args in replaced] == [str(host_repository), "/home/dev"]
 
 
-def test_clone_and_bind_cannot_share_a_sandbox_destination(
-    fake_openshell: FakeOpenShell, host_repository: Path, tmp_path: Path
+def test_bind_may_share_a_name_with_a_clone(
+    fake_openshell: FakeOpenShell,
+    host_repository: Path,
+    tmp_path: Path,
+    sandbox_home: Path,
 ) -> None:
+    fake_openshell.providers |= OURS
     other = init_repository(tmp_path / "other" / host_repository.name)
-    with pytest.raises(ZepDevError, match="more than once"):
-        create(host_repository, binds=(other,))
+    create(host_repository, binds=(other,))
+    assert fake_openshell.created[HCS].binds == (Bind(other),)
+
+
+def test_bind_cannot_share_its_git_directory_with_a_worktree(
+    fake_openshell: FakeOpenShell, host_repository: Path
+) -> None:
+    with pytest.raises(ZepDevError, match="overlaps"):
+        create(binds=(host_repository,), worktrees=(host_repository,))
+    assert "refs/heads/hcs" not in refs(host_repository)
     assert "create" not in fake_openshell.operations()
 
 
@@ -846,14 +855,13 @@ def test_preflight_does_not_create_the_first_worktree_when_a_later_input_is_inva
     assert "create" not in fake_openshell.operations()
 
 
-@pytest.mark.parametrize("mode", ["clone", "bind", "worktree"])
+@pytest.mark.parametrize("mode", ["clone", "worktree"])
 def test_worktrees_share_the_repository_namespace(
     fake_openshell: FakeOpenShell, host_repository: Path, mode: str
 ) -> None:
     with pytest.raises(ZepDevError, match="more than once"):
         create(
             *((host_repository,) if mode == "clone" else ()),
-            binds=(host_repository,) if mode == "bind" else (),
             worktrees=(host_repository,) * (2 if mode == "worktree" else 1),
         )
     assert "refs/heads/hcs" not in refs(host_repository)

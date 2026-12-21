@@ -30,6 +30,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmStarting,
     VmStartupStatus,
     Worktree,
+    host_path_directories,
     vm_startup_status,
 )
 from zep_dev.errors import ZepDevError
@@ -156,15 +157,15 @@ def driver_config(
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
+    # At their own path, so absolute paths in a linked worktree's .git file and inside a Bind stay valid.
     writable = [
-        BindMount(source=str(bind.source), target=str(bind.target)) for bind in binds
+        BindMount(source=str(path), target=str(path))
+        for path in host_path_directories(binds, worktrees)
     ]
-    for tree in worktrees:
-        # A linked worktree's .git file names the Host administrative directory absolutely.
-        writable.append(BindMount(source=str(tree.directory), target=str(tree.target)))
-        writable.append(
-            BindMount(source=str(tree.common_dir), target=str(tree.common_dir))
-        )
+    writable += [
+        BindMount(source=str(tree.directory), target=str(tree.target))
+        for tree in worktrees
+    ]
     read_only = [
         BindMount(source=str(mount.source), target=str(mount.target), read_only=True)
         for mount in mounts
@@ -213,7 +214,7 @@ def create_arguments(
         *(argument for name in providers for argument in ("--provider", name)),
         *(
             argument
-            for name, value in spec.create_environment(worktrees).items()
+            for name, value in spec.create_environment(binds, worktrees).items()
             for argument in ("--env", f"{name}={value}")
         ),
         "--driver-config-json",
@@ -226,7 +227,7 @@ def create_arguments(
         "-c",
         resource("vm-keeper").read_text(),
         "vm-keeper",
-        # The trailing /. makes stat enter the virtiofs submount rather than stat its parent entry.
+        # The trailing /. makes stat enter the virtiofs mount rather than stat its mount point.
         *(f"{bind.target}/." for bind in binds),
         *(f"{tree.target}/." for tree in worktrees),
     )

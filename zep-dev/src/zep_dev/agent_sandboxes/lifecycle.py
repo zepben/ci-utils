@@ -190,7 +190,7 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
         openshell.create_provider(gateway, provider.name, provider.credentials)
     with tempfile.TemporaryDirectory(prefix="zep-dev-policy-") as directory:
         policy = Path(directory) / "policy.yaml"
-        policy.write_text(sandbox_policy.render(plan.worktrees))
+        policy.write_text(sandbox_policy.render(plan.binds, plan.worktrees))
         progress("  creating the OpenShell sandbox")
         for mount in plan.mounts:
             progress(f"    mounting {mount.source} read-only at {mount.target}")
@@ -334,9 +334,7 @@ def format_description(
             f"clone {_sandbox_repository_path(path)} from {path}"
             for path in selected.clones
         )
-        entries.extend(
-            f"bind {Bind(path).target} from {path}" for path in selected.binds
-        )
+        entries.extend(f"bind {path}" for path in selected.binds)
         entries.extend(
             f"worktree {tree.target} from {tree.directory}"
             for tree in selected.worktrees

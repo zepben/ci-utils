@@ -101,7 +101,8 @@ class Bind:
 
     @property
     def target(self) -> SandboxPath:
-        return SandboxPath(REPOSITORIES_DIR / self.source.name)
+        """The Host path: absolute paths recorded in the tree, such as a venv's, work on both sides."""
+        return SandboxPath(PurePosixPath(self.source))
 
 
 def sandbox_name(value: str) -> SandboxName:
@@ -134,6 +135,16 @@ class Worktree(BaseModel):
     @property
     def lock_reason(self) -> str:
         return f"zep-dev:{self.sandbox}:{self.ownership_id}"
+
+
+def host_path_directories(
+    binds: Sequence[Bind], worktrees: Sequence[Worktree]
+) -> tuple[Path, ...]:
+    """Writable Host directories mounted at their own path in the Sandbox and the VM."""
+    return (
+        *(bind.source for bind in binds),
+        *(tree.common_dir for tree in worktrees),
+    )
 
 
 def overlaps(a: PurePath, b: PurePath) -> bool:
@@ -348,14 +359,16 @@ class SandboxSpec(BaseModel):
             "ZEP_DEV_IMAGE_ID": self.image.id,
         }
 
-    def create_environment(self, worktrees: Sequence[Worktree] = ()) -> dict[str, str]:
-        """The OpenShell sandbox environment, including the extra Git directories the VM shares."""
+    def create_environment(
+        self, binds: Sequence[Bind] = (), worktrees: Sequence[Worktree] = ()
+    ) -> dict[str, str]:
+        """The OpenShell sandbox environment, including the Host directories the VM shares."""
         return (
             self.environment()
             | SANDBOX_ENVIRONMENT
             | {
-                "ZEP_DEV_WORKTREE_GIT_DIRS": ":".join(
-                    str(tree.common_dir) for tree in worktrees
+                "ZEP_DEV_HOST_PATH_DIRS": ":".join(
+                    str(path) for path in host_path_directories(binds, worktrees)
                 )
             }
         )

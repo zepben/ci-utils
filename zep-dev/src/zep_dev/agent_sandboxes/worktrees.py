@@ -61,7 +61,7 @@ def plan(path: Path, sandbox: SandboxName) -> WorktreePlan:
     root, common = working_tree(path)
     sandbox_repository_name(common)
     # The VM mounts the common directory at its own path. ":" separates entries of
-    # ZEP_DEV_WORKTREE_GIT_DIRS, Worktree.directory assumes <repo>/.git, and a path
+    # ZEP_DEV_HOST_PATH_DIRS, Worktree.directory assumes <repo>/.git, and a path
     # under ~/git would collide with the Sandbox's own repository mounts.
     if (
         common.name != ".git"

@@ -247,6 +247,11 @@ def resolve_bind(path: Path) -> Bind:
         raise ZepDevError(
             f"Repository {root}: --bind requires a working tree with its own .git directory"
         )
+    # The VM shares a Bind at its own path; ":" separates entries of ZEP_DEV_HOST_PATH_DIRS.
+    if ":" in str(root):
+        raise ZepDevError(
+            f"Repository {root}: cannot share a path containing ':' with the VM"
+        )
     # A Bind exposes .git/config. Reject credentials in the origin even though we do not copy it.
     checked_origin(root)
     return Bind(root)
@@ -283,14 +288,14 @@ def _validate_selection(
 
 def _validate_repository_names(selection: RepositorySelection) -> None:
     names: set[str] = set()
-    common_dirs = (
+    for root in selection.binds:
+        _check_repository_path(root / ".git")
+    # A Bind is mounted at its Host path, so only Clones and Worktrees use ~/git/<name>.
+    for common_dir in (
         *selection.clones,
-        *(root / ".git" for root in selection.binds),
         *(tree.common_dir for tree in selection.worktrees),
-    )
-    for common_dir in common_dirs:
-        if not common_dir.is_absolute() or ".." in common_dir.parts:
-            raise ZepDevError(f"Invalid repository path: {common_dir}")
+    ):
+        _check_repository_path(common_dir)
         # Selecting the same Host repository twice also gives a duplicate Sandbox repository name.
         name = sandbox_repository_name(common_dir)
         if name in names:
@@ -298,6 +303,11 @@ def _validate_repository_names(selection: RepositorySelection) -> None:
                 f"Selection gives the Sandbox repository name {name} more than once"
             )
         names.add(name)
+
+
+def _check_repository_path(common_dir: Path) -> None:
+    if not common_dir.is_absolute() or ".." in common_dir.parts:
+        raise ZepDevError(f"Invalid repository path: {common_dir}")
 
 
 def _validate_mount_overlaps(

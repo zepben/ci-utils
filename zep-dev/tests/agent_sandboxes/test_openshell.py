@@ -423,20 +423,21 @@ def test_report_marks_nodes_unknown_when_podman_fails(
     assert openshell.report(GATEWAY, SPEC.name).kind_nodes is None
 
 
-def test_each_bind_mounts_the_whole_working_tree_writable_beside_clones() -> None:
+def test_each_bind_mounts_the_whole_working_tree_writable_at_its_host_path() -> None:
     binds = (Bind(Path("/one/a")), Bind(Path("/two with spaces/b")))
     args = create_arguments(
         GATEWAY, SPEC, binds=binds, policy=Path("policy.yaml"), providers=(), cpus=2
     )
     config = json.loads(option_value(args, "--driver-config-json"))
-    assert args[-2:] == ["/home/dev/git/a/.", "/home/dev/git/b/."]
+    assert args[-2:] == ["/one/a/.", "/two with spaces/b/."]
+    assert "ZEP_DEV_HOST_PATH_DIRS=/one/a:/two with spaces/b" in args
     memory, *mounts = config["podman"]["mounts"]
     assert memory["type"] == "tmpfs"
     assert mounts == [
         {
             "type": "bind",
             "source": str(bind.source),
-            "target": f"/home/dev/git/{bind.source.name}",
+            "target": str(bind.source),
             "read_only": False,
             "selinux_label": "shared",
         }
@@ -466,7 +467,7 @@ def test_each_mount_is_mounted_read_only_after_the_binds() -> None:
         "read_only": True,
         "selinux_label": "shared",
     }
-    assert args[-1] == "/home/dev/git/hcs/."
+    assert args[-1] == "/host/hcs/."
 
 
 def test_running_gateway_without_bind_support_explains_how_to_reload_it(
@@ -503,12 +504,12 @@ def test_worktree_mounts_only_its_files_and_absolute_git_directory() -> None:
         cpus=2,
     )
     config = json.loads(option_value(args, "--driver-config-json"))
-    _, files, metadata = config["podman"]["mounts"]
+    _, metadata, files = config["podman"]["mounts"]
     assert files["source"] == f"/home/user/my repos/worktrees/{SPEC.name}/app"
     assert files["target"] == "/home/dev/git/app"
     assert metadata["source"] == metadata["target"] == str(tree.common_dir)
     assert not files["read_only"] and not metadata["read_only"]
-    assert f"ZEP_DEV_WORKTREE_GIT_DIRS={tree.common_dir}" in args
+    assert f"ZEP_DEV_HOST_PATH_DIRS={tree.common_dir}" in args
     assert args[-1] == "/home/dev/git/app/."
 
 

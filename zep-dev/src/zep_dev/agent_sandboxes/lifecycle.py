@@ -16,6 +16,7 @@ from zep_dev.agent_sandboxes import (
     repositories,
     sandbox_image,
     sandbox_policy,
+    worktrees,
 )
 from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
@@ -36,6 +37,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmReady,
     VmStarting,
     VmStartupStatus,
+    Worktree,
     sandbox_host_paths,
     sandbox_name,
 )
@@ -56,9 +58,14 @@ class CreationPlan:
     spec: SandboxSpec
     clones: tuple[HostRepository, ...]
     binds: tuple[Bind, ...]
+    worktree_plans: tuple[worktrees.WorktreePlan, ...]
     providers: tuple[str, ...]
     missing_providers: tuple[NewProvider, ...]
     paths: SandboxHostPaths
+
+    @property
+    def worktrees(self) -> tuple[Worktree, ...]:
+        return tuple(item.worktree for item in self.worktree_plans)
 
 
 def list_sandboxes() -> list[str]:
@@ -72,18 +79,20 @@ def create(
     clone_paths: Sequence[Path],
     *,
     bind_paths: Sequence[Path] = (),
+    worktree_paths: Sequence[Path] = (),
     vm_memory: VmMemory,
     image: str,
     enter: bool,
     progress: Progress,
 ) -> None:
-    """Create the Sandbox with its Binds, then provision Clones once the VM is ready."""
+    """Create Worktrees before mounting them; provision Clones once the VM is ready."""
     gateway = openshell_gateway.ensure_running()
     plan = preflight(
         gateway,
         name,
         clone_paths,
         bind_paths=bind_paths,
+        worktree_paths=worktree_paths,
         vm_memory=vm_memory,
         image=image,
     )
@@ -91,8 +100,16 @@ def create(
         progress(f"Removing the stale operational directory {plan.paths.directory}")
         shutil.rmtree(plan.paths.directory)
     # Even failed startup must leave a known selection, including when it is empty.
-    repositories.record(plan.paths, plan.clones, plan.binds)
+    repositories.record(plan.paths, plan.clones, plan.binds, plan.worktrees)
+    for item in plan.worktree_plans:
+        action = "creating" if item.start_commit else "reusing"
+        progress(f"Worktree {item.worktree.directory}: {action} branch {name}")
+        worktrees.create(item)
     create_sandbox(gateway, plan, progress)
+    for item in plan.worktree_plans:
+        openshell.configure_worktree_identity(
+            gateway, item.worktree, item.user_name, item.user_email
+        )
     if plan.clones:
         _clone_repositories(gateway, plan, progress)
     progress(f"Sandbox {name} ready")
@@ -106,21 +123,29 @@ def preflight(
     clone_paths: Sequence[Path],
     *,
     bind_paths: Sequence[Path] = (),
+    worktree_paths: Sequence[Path] = (),
     vm_memory: VmMemory,
     image: str,
 ) -> CreationPlan:
     """Resolve creation inputs after gateway startup; read credentials only for missing providers."""
     paths = _paths(name)
-    clones, binds = repositories.resolve_selection(paths, clone_paths, bind_paths)
+    if openshell.find_sandbox(gateway, name) is not None:
+        raise ZepDevError(
+            f"Sandbox {name} exists; destroy it first with: zep-dev sandbox destroy {name}"
+        )
+    if paths.repositories.is_file() and repositories.recorded(paths).worktrees:
+        raise ZepDevError(
+            f"Sandbox {name} has outstanding Worktree cleanup; run: zep-dev sandbox destroy {name}"
+        )
+    plans = tuple(worktrees.plan(path, name) for path in worktree_paths)
+    clones, binds = repositories.resolve_selection(
+        paths, clone_paths, bind_paths, tuple(item.worktree for item in plans)
+    )
     spec = SandboxSpec(
         name=name,
         vm_memory=vm_memory,
         image=sandbox_image.resolve(image),
     )
-    if openshell.find_sandbox(gateway, name) is not None:
-        raise ZepDevError(
-            f"Sandbox {name} exists; destroy it first with: zep-dev sandbox destroy {name}"
-        )
     existing = openshell.provider_names(gateway)
     ours = {kind: kind.profile()[0] for kind in PROVIDER_KINDS}
     missing = {kind: name for kind, name in ours.items() if name not in existing}
@@ -128,6 +153,7 @@ def preflight(
         spec,
         clones,
         binds,
+        plans,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
         providers.new_providers(missing),
         paths,
@@ -149,12 +175,13 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
         openshell.create_provider(gateway, provider.name, provider.credentials)
     with tempfile.TemporaryDirectory(prefix="zep-dev-policy-") as directory:
         policy = Path(directory) / "policy.yaml"
-        policy.write_text(sandbox_policy.render())
+        policy.write_text(sandbox_policy.render(plan.worktrees))
         progress("  creating the OpenShell sandbox")
         openshell.create_sandbox(
             gateway,
             plan.spec,
             binds=plan.binds,
+            worktrees=plan.worktrees,
             policy=policy,
             providers=plan.providers,
             cpus=os.cpu_count() or 1,
@@ -291,6 +318,10 @@ def format_description(
         entries.extend(
             f"bind {Bind(path).target} from {path}" for path in selected.binds
         )
+        entries.extend(
+            f"worktree {tree.target} from {tree.directory}"
+            for tree in selected.worktrees
+        )
     first, *rest = entries or [
         "unknown (missing repositories file)" if selected is None else "-"
     ]
@@ -335,7 +366,6 @@ def _vm_text(status: VmStartupStatus) -> str:
 
 
 def shell(name: SandboxName) -> NoReturn:
-    """Choose the preferred shell directory from Host state, never from the Sandbox."""
     gateway = openshell_gateway.ensure_running()
     _require_ready(gateway, name)
     _shell(gateway, name)
@@ -350,15 +380,19 @@ def _shell(gateway: Gateway, name: SandboxName) -> NoReturn:
 
 
 def _shell_directory(paths: SandboxHostPaths, cwd: Path) -> SandboxPath:
+    """Choose the preferred shell directory from Host state, never from the Sandbox."""
     if not paths.repositories.is_file():
         return SANDBOX_HOME
     selected = repositories.recorded(paths)
     for root in selected.binds:
         if cwd.is_relative_to(root):
             return Bind(root).target
-    if selected.clones:
+    if selected.clones or selected.worktrees:
         common_dir = repositories.find_common_dir(cwd)
-        if common_dir is not None and common_dir in selected.clones:
+        if common_dir is not None and (
+            common_dir in selected.clones
+            or any(tree.common_dir == common_dir for tree in selected.worktrees)
+        ):
             return _sandbox_repository_path(common_dir)
     return SANDBOX_HOME
 
@@ -376,20 +410,35 @@ def denials(name: SandboxName, *, follow: bool) -> Iterator[str]:
 
 
 def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
-    """Fetch from every Clone before deleting the Sandbox, unless explicitly discarded."""
+    """Check all owned work before fetching or deleting. Never remove a mounted Worktree."""
     gateway = openshell_gateway.ensure_running()
-    sandbox = _require(gateway, name)
+    sandbox = openshell.find_sandbox(gateway, name)
     paths = _paths(name)
-    if not discard and (clones := repositories.recorded(paths).clones):
-        if sandbox.phase != "Ready":
-            raise ZepDevError(
-                f"Sandbox {name} is {sandbox.phase}, not Ready; start it with: "
-                f"{shlex.join(gateway.command('sandbox', 'start', name))}"
-                f" or delete without fetching: zep-dev sandbox destroy {name} --discard"
-            )
-        _write_ssh_config(gateway, paths, name)
-        _fetch_before_destruction(paths, name, clones, progress)
-    progress(f"Deleting Sandbox {name}")
-    openshell.delete_sandbox(gateway, name)
+    selection = repositories.recorded(paths) if paths.repositories.is_file() else None
+    owned = selection.worktrees if selection else ()
+    if sandbox is None and not owned:
+        raise ZepDevError(f"No Sandbox {name}")
+    if not discard and selection is None:
+        raise ZepDevError(
+            f"Cannot read recorded repositories: missing {paths.repositories}"
+        )
+    for tree in owned:
+        worktrees.check_before_destruction(tree, discard=discard)
+    # The Sandbox may already be absent after a failed creation or partial cleanup.
+    if sandbox is not None:
+        if not discard and selection and selection.clones:
+            if sandbox.phase != "Ready":
+                raise ZepDevError(
+                    f"Sandbox {name} is {sandbox.phase}, not Ready; start it with: "
+                    f"{shlex.join(gateway.command('sandbox', 'start', name))}"
+                    f" or delete without fetching: zep-dev sandbox destroy {name} --discard"
+                )
+            _write_ssh_config(gateway, paths, name)
+            _fetch_before_destruction(paths, name, selection.clones, progress)
+        progress(f"Deleting Sandbox {name}")
+        openshell.delete_sandbox(gateway, name)
+    for tree in owned:
+        progress(f"Cleaning up Worktree {tree.directory}")
+        worktrees.remove(tree, discard=discard)
     if paths.directory.exists():
         shutil.rmtree(paths.directory)

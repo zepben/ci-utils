@@ -1,12 +1,14 @@
 """The Sandbox policy, applied to every Sandbox when it is created."""
 
+from collections.abc import Sequence
+
 import yaml
 
 from zep_dev.agent_sandboxes.resources import resource
-from zep_dev.agent_sandboxes.spec import RUNTIME_DIR, VM_MEMORY_DIR
+from zep_dev.agent_sandboxes.spec import RUNTIME_DIR, VM_MEMORY_DIR, Worktree
 
 
-def render() -> str:
+def render(worktrees: Sequence[Worktree] = ()) -> str:
     """The packaged policy, with the runtime directory and the VM memory directory made writable.
 
     They are added here, not written in policy.yaml, so spec.py stays their only source.
@@ -17,4 +19,7 @@ def render() -> str:
     """
     policy = yaml.safe_load(resource("policy.yaml").read_text())
     policy["filesystem_policy"]["read_write"] += [str(RUNTIME_DIR), str(VM_MEMORY_DIR)]
+    policy["filesystem_policy"]["read_write"].extend(
+        str(tree.common_dir) for tree in worktrees
+    )
     return yaml.safe_dump(policy, sort_keys=False)

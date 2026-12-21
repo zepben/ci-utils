@@ -15,6 +15,7 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxSpec,
     VmReady,
     VmStartupStatus,
+    Worktree,
     sandbox_name,
 )
 
@@ -44,6 +45,7 @@ def sandbox_environment(home: Path) -> dict[str, str]:
 class CreatedSandbox:
     spec: SandboxSpec
     binds: tuple[Bind, ...]
+    worktrees: tuple[Worktree, ...]
     policy: str
     providers: tuple[str, ...]
 
@@ -103,12 +105,13 @@ class FakeOpenShell:
         *,
         policy: Path,
         binds: Sequence[Bind] = (),
+        worktrees: Sequence[Worktree] = (),
         providers: Sequence[str],
         cpus: int,
     ) -> None:
         self.record("create", spec.name)
         self.created[spec.name] = CreatedSandbox(
-            spec, tuple(binds), policy.read_text(), tuple(providers)
+            spec, tuple(binds), tuple(worktrees), policy.read_text(), tuple(providers)
         )
         self.sandboxes[spec.name] = OpenShellSandbox(name=spec.name, phase="Ready")
 

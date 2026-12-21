@@ -196,6 +196,10 @@ Limits and their reasons:
   `zepben.com/publish-with-application-image: "true"` get a Local image tagged
   `local-<first 12 hex of the image ID>`, written into the package's `image.tag`,
   with one image archive saved next to each chart package.
+- Linked Git worktrees have a `.git` file pointing outside the image build context.
+  For a Local image, stage a temporary checkout with independent Git metadata
+  and the working files Git does not ignore, including local edits. Ordinary checkouts build
+  directly from the repository (`test_local_charts.py`).
 - Local image builds pass build secrets `npm`, `maven` and `nuget` from `~/.npmrc`,
   `~/.m2/settings.xml` and `~/.nuget/NuGet/NuGet.Config`, respectively, only when each
   file exists. This follows the release build convention.

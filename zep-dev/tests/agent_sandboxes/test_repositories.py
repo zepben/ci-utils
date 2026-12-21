@@ -463,25 +463,49 @@ def test_bind_refuses_a_symlinked_git_directory(
         repositories.resolve_bind(tree)
 
 
-@pytest.mark.parametrize(
-    "nested", ["clone", "bind", "reverse-bind", "state", "inside-state"]
-)
-def test_bind_cannot_expose_another_bind_clone_metadata_or_host_state(
-    host_repository: Path, operational_paths: SandboxHostPaths, nested: str
+def test_bind_cannot_expose_clone_git_metadata(
+    host_repository: Path, operational_paths: SandboxHostPaths
 ) -> None:
-    root = init_repository(host_repository.parent)
-    if nested == "state":
-        operational_paths = SandboxHostPaths(root / "state/zep-dev/sandboxes/test")
-    elif nested == "inside-state":
-        operational_paths = SandboxHostPaths(root.parent / "sandboxes/test")
-    clones = (host_repository,) if nested == "clone" else ()
-    binds: tuple[Path, ...] = (root,)
-    if nested == "bind":
-        binds = (root, host_repository)
-    elif nested == "reverse-bind":
-        binds = (host_repository, root)
+    outer = init_repository(host_repository.parent)
     with pytest.raises(ZepDevError, match="overlaps"):
-        repositories.resolve_selection(operational_paths, clones, binds)
+        repositories.resolve_selection(operational_paths, (host_repository,), (outer,))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["outer-first", "inner-first"])
+def test_overlapping_binds_are_refused_in_either_order(
+    tmp_path: Path, operational_paths: SandboxHostPaths, reverse: bool
+) -> None:
+    outer = init_repository(tmp_path / "outer")
+    inner = init_repository(outer / "inner")
+    binds = (inner, outer) if reverse else (outer, inner)
+    with pytest.raises(ZepDevError, match="overlaps"):
+        repositories.resolve_selection(operational_paths, (), binds)
+
+
+@pytest.mark.parametrize(
+    "inside", [False, True], ids=["contains-state", "inside-state"]
+)
+def test_bind_cannot_overlap_host_state_in_either_direction(
+    tmp_path: Path, inside: bool
+) -> None:
+    state = tmp_path / "state" / "zep-dev"
+    paths = SandboxHostPaths(state / "sandboxes/test")
+    root = init_repository(state / "repo" if inside else state.parent)
+    with pytest.raises(ZepDevError, match="overlaps"):
+        repositories.resolve_selection(paths, (), (root,))
+
+
+def test_bind_cannot_expose_operational_files_through_a_symlinked_sandboxes_directory(
+    tmp_path: Path, host_repository: Path
+) -> None:
+    state = tmp_path / "zep-dev"
+    state.mkdir()
+    relocated = host_repository / "state"
+    relocated.mkdir()
+    (state / "sandboxes").symlink_to(relocated)
+    paths = SandboxHostPaths(state / "sandboxes/test")
+    with pytest.raises(ZepDevError, match="overlaps"):
+        repositories.resolve_selection(paths, (), (host_repository,))
 
 
 @pytest.mark.parametrize("legacy", ["", "/srv/project/.git\n"])

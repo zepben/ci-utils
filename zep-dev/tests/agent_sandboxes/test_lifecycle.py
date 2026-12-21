@@ -47,6 +47,7 @@ def ignore(message: str) -> None:
 def create(
     *clone_paths: Path,
     binds: tuple[Path, ...] = (),
+    worktrees: tuple[Path, ...] = (),
     name: SandboxName = HCS,
     enter: bool = False,
     progress: lifecycle.Progress = ignore,
@@ -55,6 +56,7 @@ def create(
         name,
         clone_paths,
         bind_paths=binds,
+        worktree_paths=worktrees,
         vm_memory=VmMemory(gib=8),
         image=IMAGE.ref,
         enter=enter,
@@ -644,7 +646,7 @@ def test_shell_explains_how_to_start_a_stopped_sandbox(
 
     with pytest.raises(
         ZepDevError,
-        match=f"is Stopped, not Ready; .* -g zep-dev sandbox start {SANDBOX}$",
+        match=f"is Stopped, not Ready; .* -g zep-dev --workspace default sandbox start {SANDBOX}$",
     ):
         lifecycle.shell(SANDBOX)
 
@@ -796,3 +798,126 @@ def test_clone_and_bind_cannot_share_a_sandbox_destination(
     with pytest.raises(ZepDevError, match="more than once"):
         create(host_repository, binds=(other,))
     assert "create" not in fake_openshell.operations()
+
+
+def test_worktree_is_recorded_before_provisioning_and_cleanup_can_resume(
+    fake_openshell: FakeOpenShell, host_repository: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    fake_openshell.fail_at = "create"
+    with pytest.raises(RuntimeError, match="create failed"):
+        create(worktrees=(host_repository,))
+    paths = sandbox_host_paths(os.environ, HCS)
+    [tree] = repositories.recorded(paths).worktrees
+    assert tree.directory.is_dir()
+    with pytest.raises(ZepDevError, match="outstanding Worktree cleanup"):
+        create()
+    lifecycle.destroy(HCS, discard=False, progress=ignore)
+    assert not tree.directory.exists() and not paths.directory.exists()
+    assert "refs/heads/hcs" in refs(host_repository)
+
+
+def test_preflight_does_not_create_the_first_worktree_when_a_later_input_is_invalid(
+    fake_openshell: FakeOpenShell, host_repository: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(ZepDevError, match="not a git working tree"):
+        create(worktrees=(host_repository, tmp_path / "absent"))
+    assert "refs/heads/hcs" not in refs(host_repository)
+    assert not (host_repository.parent / "worktrees").exists()
+    assert "create" not in fake_openshell.operations()
+
+
+@pytest.mark.parametrize("mode", ["clone", "bind", "worktree"])
+def test_worktrees_share_the_repository_namespace(
+    fake_openshell: FakeOpenShell, host_repository: Path, mode: str
+) -> None:
+    with pytest.raises(ZepDevError, match="more than once"):
+        create(
+            *((host_repository,) if mode == "clone" else ()),
+            binds=(host_repository,) if mode == "bind" else (),
+            worktrees=(host_repository,) * (2 if mode == "worktree" else 1),
+        )
+    assert "refs/heads/hcs" not in refs(host_repository)
+
+
+def test_shell_and_describe_use_the_managed_worktree_for_the_selected_host_repository(
+    fake_openshell: FakeOpenShell,
+    host_repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: list[list[str]],
+) -> None:
+    fake_openshell.providers |= OURS
+    create(worktrees=(host_repository,))
+    created = fake_openshell.created[HCS]
+    [tree] = created.worktrees
+    assert str(tree.common_dir) in created.policy
+    assert str(host_repository / "README.md") not in created.policy
+    for directory in (host_repository, tree.directory):
+        monkeypatch.chdir(directory)
+        with pytest.raises(SystemExit):
+            lifecycle.shell(HCS)
+        assert replaced[-1][-1] == f"/home/dev/git/{host_repository.name}"
+    monkeypatch.chdir(host_repository)
+    fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
+    assert (
+        f"worktree /home/dev/git/{host_repository.name} from {tree.directory}"
+        in lifecycle.describe(HCS)
+    )
+    lifecycle.destroy(HCS, discard=False, progress=ignore)
+    assert not tree.directory.exists()
+
+
+def test_dirty_worktree_blocks_clone_fetch_and_sandbox_deletion(
+    fake_openshell: FakeOpenShell, host_repository: Path, sandbox_home: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    other = _another_repository(host_repository.parent / "other")
+    bound = init_repository(host_repository.parent / "bound")
+    create(host_repository, binds=(bound,), worktrees=(other,), name=SANDBOX)
+    [tree] = fake_openshell.created[SANDBOX].worktrees
+    commit_all(sandbox_repository_for(sandbox_home, host_repository), "Agent change")
+    before = refs(host_repository)
+    (tree.directory / "dirty").touch()
+    with pytest.raises(ZepDevError, match="uncommitted"):
+        lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
+    assert refs(host_repository) == before
+    assert "delete" not in fake_openshell.operations()
+    lifecycle.destroy(SANDBOX, discard=True, progress=ignore)
+    assert not tree.directory.exists()
+    assert bound.is_dir() and refs(host_repository) == before
+
+
+def test_failed_sandbox_deletion_keeps_managed_worktrees(
+    fake_openshell: FakeOpenShell, host_repository: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    create(worktrees=(host_repository,))
+    [tree] = fake_openshell.created[HCS].worktrees
+    fake_openshell.fail_at = "delete"
+    with pytest.raises(RuntimeError, match="delete failed"):
+        lifecycle.destroy(HCS, discard=True, progress=ignore)
+    assert tree.directory.exists()
+    assert tree.lock_reason in git(
+        "worktree", "list", "--porcelain", cwd=host_repository
+    )
+
+
+def test_destroy_retries_partial_worktree_cleanup_after_sandbox_deletion(
+    fake_openshell: FakeOpenShell, host_repository: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    other = _another_repository(host_repository.parent / "other")
+    create(worktrees=(host_repository, other))
+    first, second = fake_openshell.created[HCS].worktrees
+
+    def edit_before_removal(message: str) -> None:
+        if "delete" in fake_openshell.operations():
+            (second.directory / "late-edit").touch()
+
+    with pytest.raises(ZepDevError, match="uncommitted"):
+        lifecycle.destroy(HCS, discard=False, progress=edit_before_removal)
+    assert HCS not in fake_openshell.sandboxes
+    assert not first.directory.exists() and second.directory.is_dir()
+    lifecycle.destroy(HCS, discard=True, progress=ignore)
+    assert fake_openshell.operations().count("delete") == 1
+    assert not second.directory.exists()

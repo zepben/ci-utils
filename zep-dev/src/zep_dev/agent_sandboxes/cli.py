@@ -79,6 +79,16 @@ def sandbox() -> None:
     " repeatable. Without a value, use the current repository",
 )
 @click.option(
+    "--worktree",
+    "worktree_paths",
+    multiple=True,
+    is_flag=False,
+    flag_value=".",
+    type=click.Path(path_type=Path),
+    help="Create a separate Host worktree on the Sandbox-named branch, sharing writable"
+    " Git metadata. Repeatable; without a value, use the current repository",
+)
+@click.option(
     "--enter",
     is_flag=True,
     help="Open a shell in the Sandbox once everything succeeded",
@@ -101,6 +111,7 @@ def create_command(
     name: SandboxName,
     clone_paths: tuple[Path, ...],
     bind_paths: tuple[Path, ...],
+    worktree_paths: tuple[Path, ...],
     enter: bool,
     vm_memory: VmMemory,
     image: str,
@@ -109,6 +120,7 @@ def create_command(
         name,
         clone_paths,
         bind_paths=bind_paths,
+        worktree_paths=worktree_paths,
         vm_memory=vm_memory,
         image=image,
         enter=enter,
@@ -130,7 +142,7 @@ def describe_command(name: SandboxName) -> None:
 
 @sandbox.command(
     "shell",
-    help="Open a login shell in the Clone or Bind for the current Host repository"
+    help="Open a login shell in the Clone, Bind or Worktree for the current Host repository"
     " if available. Otherwise start in HOME.",
 )
 @existing_sandbox_argument
@@ -157,16 +169,15 @@ def denials_command(name: SandboxName, follow: bool) -> None:
 
 @sandbox.command(
     "destroy",
-    help="Fetch all local branches from every Clone, then delete the"
-    " Sandbox and its VM. Each Sandbox repository needs a clean working tree,"
-    " a checked-out branch and no stashes.",
+    help="Fetch all Clone branches, delete the Sandbox and VM, then remove clean"
+    " managed Worktrees. Keep Host branches and Binds.",
 )
 @existing_sandbox_argument
 @click.option(
     "--discard",
     is_flag=True,
-    help="Skip checks for unfinished work and delete without fetching."
-    " Work held only in the Sandbox is lost.",
+    help="Skip fetching and discard unfinished work, including changes in managed"
+    " Host Worktrees. Never delete branches or Binds.",
 )
 def destroy_command(name: SandboxName, discard: bool) -> None:
     lifecycle.destroy(name, discard=discard, progress=_progress)

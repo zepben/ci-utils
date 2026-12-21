@@ -87,6 +87,11 @@ def fake_openshell(monkeypatch: pytest.MonkeyPatch) -> FakeOpenShell:
     replace(monkeypatch, openshell.create_sandbox)(fake.create_sandbox)
     replace(monkeypatch, openshell.wait_until_ready)(fake.wait_until_ready)
     replace(monkeypatch, openshell.wait_for_vm_startup)(fake.wait_for_vm_startup)
+    replace(monkeypatch, openshell.configure_worktree_identity)(
+        lambda gateway, tree, user_name, user_email: fake.record(
+            "identity", tree.directory.name
+        )
+    )
     replace(monkeypatch, openshell.report)(fake.report)
     replace(monkeypatch, openshell.ssh_config)(fake.ssh_config)
     replace(monkeypatch, openshell.delete_sandbox)(fake.delete_sandbox)

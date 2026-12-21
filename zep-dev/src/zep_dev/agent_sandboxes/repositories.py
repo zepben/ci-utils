@@ -1,4 +1,4 @@
-"""Select Host repositories to clone or bind and recover commits from Clones.
+"""Select Host repositories for a Sandbox and recover commits from Clones.
 
 Clones use Git's transport over OpenShell's SSH (gitsecurityboundary(7)). Binds instead
 share writable Host working trees, including .git. For Clones the Host pushes to refs/remotes/host/*
@@ -22,6 +22,7 @@ from zep_dev.agent_sandboxes.spec import (
     RepositorySelection,
     SandboxHostPaths,
     SandboxName,
+    Worktree,
 )
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure.execution import CommandResult, execute
@@ -151,7 +152,7 @@ def _local_git_variables() -> tuple[str, ...]:
     return tuple(result.stdout.splitlines())
 
 
-def _git(
+def run_git(
     *args: str, env: dict[str, str] | None = None, capture: bool = True
 ) -> CommandResult:
     environment = os.environ.copy() if env is None else env.copy()
@@ -172,7 +173,7 @@ def _host_git(
     what: str, *args: str, env: dict[str, str] | None = None, capture: bool = True
 ) -> None:
     """A Host Git command that must succeed; uncaptured, its output and progress go to stderr."""
-    result = _git(*args, env=env, capture=capture)
+    result = run_git(*args, env=env, capture=capture)
     if result.returncode != 0:
         detail = result.stderr.strip() if capture else ""
         raise ZepDevError(
@@ -180,8 +181,8 @@ def _host_git(
         )
 
 
-def _setting(path: Path, key: str) -> str:
-    value = _git("-C", str(path), "config", key).stdout.strip()
+def git_setting(path: Path, key: str) -> str:
+    value = run_git("-C", str(path), "config", key).stdout.strip()
     if not value:
         raise ZepDevError(
             f"Repository {path}: it has no {key}, which commits in the Sandbox"
@@ -192,16 +193,19 @@ def _setting(path: Path, key: str) -> str:
 
 def find_common_dir(path: Path) -> Path | None:
     """The common dir of the repository containing path; None outside one."""
-    result = _git(
+    result = run_git(
         "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"
     )
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
 
 
-def _working_tree(path: Path) -> tuple[Path, Path]:
-    """The working tree identifies a Bind; the common directory identifies a Clone."""
+def working_tree(path: Path) -> tuple[Path, Path]:
+    """Return the working tree root and Git common directory.
+
+    The root identifies a Bind; the common directory identifies a Clone.
+    """
     # --show-toplevel fails in a bare repository too.
-    located = _git(
+    located = run_git(
         "-C",
         str(path),
         "rev-parse",
@@ -224,8 +228,8 @@ def _working_tree(path: Path) -> tuple[Path, Path]:
     return root, Path(lines[1]).resolve()
 
 
-def _origin(path: Path) -> str | None:
-    origin = _git("-C", str(path), "remote", "get-url", "origin")
+def checked_origin(path: Path) -> str | None:
+    origin = run_git("-C", str(path), "remote", "get-url", "origin")
     url = origin.stdout.strip() if origin.returncode == 0 else None
     if (
         url
@@ -237,36 +241,36 @@ def _origin(path: Path) -> str | None:
 
 
 def resolve_bind(path: Path) -> Bind:
-    root, common_dir = _working_tree(path)
+    root, common_dir = working_tree(path)
     metadata = root / ".git"
     if metadata.is_symlink() or not metadata.is_dir() or common_dir != metadata:
         raise ZepDevError(
             f"Repository {root}: --bind requires a working tree with its own .git directory"
         )
     # A Bind exposes .git/config. Reject credentials in the origin even though we do not copy it.
-    _origin(root)
+    checked_origin(root)
     return Bind(root)
 
 
 def resolve(path: Path) -> HostRepository:
     """Resolve a working tree with a Git identity and a checked-out branch with a commit."""
-    _, common_dir = _working_tree(path)
+    _, common_dir = working_tree(path)
     name = sandbox_repository_name(common_dir)
-    branch = _git("-C", str(path), "symbolic-ref", "--short", "HEAD")
+    branch = run_git("-C", str(path), "symbolic-ref", "--short", "HEAD")
     if branch.returncode != 0:
         raise ZepDevError(
             f"Repository {path}: its HEAD is detached; check out a branch first"
         )
     # An unborn branch has a name but cannot be pushed. Refuse it before provisioning.
-    if _git("-C", str(path), "rev-parse", "--verify", "HEAD").returncode != 0:
+    if run_git("-C", str(path), "rev-parse", "--verify", "HEAD").returncode != 0:
         raise ZepDevError(f"Repository {path}: the selected branch has no commit")
     return HostRepository(
         common_dir=common_dir,
         sandbox_repository_name=name,
         branch=branch.stdout.strip(),
-        user_name=_setting(path, "user.name"),
-        user_email=_setting(path, "user.email"),
-        origin=_origin(path),
+        user_name=git_setting(path, "user.name"),
+        user_email=git_setting(path, "user.email"),
+        origin=checked_origin(path),
     )
 
 
@@ -274,12 +278,16 @@ def _validate_selection(
     selection: RepositorySelection, paths: SandboxHostPaths
 ) -> None:
     _validate_repository_names(selection)
-    _validate_bind_overlaps(selection, paths)
+    _validate_mount_overlaps(selection, paths)
 
 
 def _validate_repository_names(selection: RepositorySelection) -> None:
     names: set[str] = set()
-    common_dirs = selection.clones + tuple(root / ".git" for root in selection.binds)
+    common_dirs = (
+        *selection.clones,
+        *(root / ".git" for root in selection.binds),
+        *(tree.common_dir for tree in selection.worktrees),
+    )
     for common_dir in common_dirs:
         if not common_dir.is_absolute() or ".." in common_dir.parts:
             raise ZepDevError(f"Invalid repository path: {common_dir}")
@@ -292,43 +300,65 @@ def _validate_repository_names(selection: RepositorySelection) -> None:
         names.add(name)
 
 
-def _validate_bind_overlaps(
+def _validate_mount_overlaps(
     selection: RepositorySelection, paths: SandboxHostPaths
 ) -> None:
-    # A Bind must not grant write access to recovery destinations or zep-dev's own state.
-    protected = [paths.zep_dev_state.resolve(), *selection.clones]
-    for root in selection.binds:
+    # A writable mount (Bind or Worktree) must not grant write access to recovery
+    # destinations or zep-dev's own state.
+    # A symlink at sandboxes/ can place the operational directory outside the state root.
+    protected = [
+        paths.zep_dev_state.resolve(),
+        paths.directory.resolve(),
+        *selection.clones,
+    ]
+    for tree in selection.worktrees:
+        if tree.sandbox != paths.directory.name or tree.common_dir.name != ".git":
+            raise ZepDevError(f"Invalid Worktree in {paths.repositories}")
+    writable = [*selection.binds]
+    for tree in selection.worktrees:
+        writable.extend((tree.directory, tree.common_dir))
+    for root in writable:
         for other in protected:
             if root.is_relative_to(other) or other.is_relative_to(root):
-                raise ZepDevError(f"Cannot bind {root}: overlaps {other}")
+                raise ZepDevError(f"Cannot share {root}: overlaps {other}")
         protected.append(root)
 
 
 def resolve_selection(
-    paths: SandboxHostPaths, clone_paths: Sequence[Path], bind_paths: Sequence[Path]
+    paths: SandboxHostPaths,
+    clone_paths: Sequence[Path],
+    bind_paths: Sequence[Path],
+    worktrees: Sequence[Worktree] = (),
 ) -> tuple[tuple[HostRepository, ...], tuple[Bind, ...]]:
     clones = tuple(resolve(path) for path in clone_paths)
     binds = tuple(resolve_bind(path) for path in bind_paths)
-    _validate_selection(_selection(clones, binds), paths)
+    _validate_selection(_selection(clones, binds, worktrees), paths)
     return clones, binds
 
 
 def _selection(
-    clones: Sequence[HostRepository], binds: Sequence[Bind]
+    clones: Sequence[HostRepository],
+    binds: Sequence[Bind],
+    worktrees: Sequence[Worktree],
 ) -> RepositorySelection:
     return RepositorySelection(
         clones=tuple(repo.common_dir for repo in clones),
         binds=tuple(bind.source for bind in binds),
+        worktrees=tuple(worktrees),
     )
 
 
 def record(
-    paths: SandboxHostPaths, clones: Sequence[HostRepository], binds: Sequence[Bind]
+    paths: SandboxHostPaths,
+    clones: Sequence[HostRepository],
+    binds: Sequence[Bind],
+    worktrees: Sequence[Worktree] = (),
 ) -> None:
     """Record every recovery destination before the first clone, including any that fail."""
     paths.directory.mkdir(parents=True, exist_ok=True)
     write_private_file(
-        paths.repositories, _selection(clones, binds).model_dump_json().encode()
+        paths.repositories,
+        _selection(clones, binds, worktrees).model_dump_json().encode(),
     )
 
 
@@ -345,7 +375,12 @@ def recorded(paths: SandboxHostPaths) -> RepositorySelection:
         else:
             selection = RepositorySelection.model_validate_json(contents)
     except (OSError, ValueError) as error:
-        raise ZepDevError(f"Cannot read recorded repositories: {error}") from None
+        # It may list Worktrees; guessing them could unlock or delete Host files.
+        raise ZepDevError(
+            f"Cannot read recorded repositories in {paths.repositories}: {error}."
+            " Restore the file, or remove it to delete the Sandbox without cleaning up"
+            " its Worktrees"
+        ) from None
     _validate_selection(selection, paths)
     return selection
 
@@ -355,7 +390,7 @@ def _has_sandbox_remote(common_dir: Path, sandbox: SandboxName, alias: str) -> b
 
     Refuse a different destination to avoid overwriting another remote's tracking refs.
     """
-    result = _git(
+    result = run_git(
         f"--git-dir={common_dir}", "config", "--get-all", f"remote.{sandbox}.url"
     )
     if result.returncode == 1:

@@ -1,10 +1,11 @@
 """The Sandbox spec, the Sandbox's fixed layout and environment, and the VM's status. No I/O."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, NewType, Self
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -61,7 +62,7 @@ SANDBOX_ENVIRONMENT = {
     "JAVA_TOOL_OPTIONS": f"-Djava.net.preferIPv4Stack=true {JAVA_TRUST_OPTIONS}",
     # Git over HTTPS to github.com sends GITHUB_TOKEN, the placeholder zep-dev's GitHub OpenShell
     # provider sets; OpenShell's proxy replaces it with the token on the way out.
-    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_COUNT": "4",
     "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
     "GIT_CONFIG_VALUE_0": (
         '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
@@ -71,6 +72,9 @@ SANDBOX_ENVIRONMENT = {
     "GIT_CONFIG_VALUE_1": "git@github.com:",
     "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
     "GIT_CONFIG_VALUE_2": "ssh://git@github.com/",
+    # Unlocked Host worktrees invisible inside the Sandbox must not be pruned by automatic GC.
+    "GIT_CONFIG_KEY_3": "gc.worktreePruneExpire",
+    "GIT_CONFIG_VALUE_3": "never",
 }
 # Each Sandbox repository lives at REPOSITORIES_DIR/<name>.
 REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
@@ -87,12 +91,45 @@ class Bind:
         return SandboxPath(REPOSITORIES_DIR / self.source.name)
 
 
+def sandbox_name(value: str) -> SandboxName:
+    if len(value) > _SANDBOX_NAME_MAX or not _SANDBOX_NAME.fullmatch(value):
+        raise ValueError(
+            f"Sandbox name {value!r} must be 1 to {_SANDBOX_NAME_MAX} lowercase letters,"
+            " digits and single hyphens, starting and ending with a letter or digit"
+        )
+    return SandboxName(value)
+
+
+class Worktree(BaseModel):
+    """The Host owns the branch; the Sandbox owns only this locked working tree."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    common_dir: Path
+    sandbox: Annotated[SandboxName, AfterValidator(sandbox_name)]
+    ownership_id: UUID
+
+    @property
+    def directory(self) -> Path:
+        """<parent of the main working tree>/worktrees/<sandbox>/<repo> on the Host."""
+        main = self.common_dir.parent
+        return main.parent / "worktrees" / self.sandbox / main.name
+
+    @property
+    def target(self) -> SandboxPath:
+        return SandboxPath(REPOSITORIES_DIR / self.common_dir.parent.name)
+
+    @property
+    def lock_reason(self) -> str:
+        return f"zep-dev:{self.sandbox}:{self.ownership_id}"
+
+
 class RepositorySelection(BaseModel):
-    """Host Git common directories for Clones and working tree roots for Binds."""
+    """The Host's recovery destinations, borrowed working trees and owned Worktrees."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     clones: tuple[Path, ...]
     binds: tuple[Path, ...]
+    worktrees: tuple[Worktree, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,7 +150,7 @@ class SandboxHostPaths:
 
     @property
     def repositories(self) -> Path:
-        """The creation-time selection of Clone common directories and Bind working trees."""
+        """The immutable repository selection, including Worktree ownership."""
         return self.directory / "repositories"
 
 
@@ -131,15 +168,6 @@ def sandbox_host_paths(
     environ: Mapping[str, str], name: SandboxName
 ) -> SandboxHostPaths:
     return SandboxHostPaths(sandboxes_directory(environ) / name)
-
-
-def sandbox_name(value: str) -> SandboxName:
-    if len(value) > _SANDBOX_NAME_MAX or not _SANDBOX_NAME.fullmatch(value):
-        raise ValueError(
-            f"Sandbox name {value!r} must be 1 to {_SANDBOX_NAME_MAX} lowercase letters,"
-            " digits and single hyphens, starting and ending with a letter or digit"
-        )
-    return SandboxName(value)
 
 
 class VmMemory(BaseModel):
@@ -200,9 +228,17 @@ class SandboxSpec(BaseModel):
             "ZEP_DEV_IMAGE_ID": self.image.id,
         }
 
-    def create_environment(self) -> dict[str, str]:
-        """The OpenShell sandbox's environment: the spec and the Sandbox's fixed settings."""
-        return self.environment() | SANDBOX_ENVIRONMENT
+    def create_environment(self, worktrees: Sequence[Worktree] = ()) -> dict[str, str]:
+        """The OpenShell sandbox environment, including the extra Git directories the VM shares."""
+        return (
+            self.environment()
+            | SANDBOX_ENVIRONMENT
+            | {
+                "ZEP_DEV_WORKTREE_GIT_DIRS": ":".join(
+                    str(tree.common_dir) for tree in worktrees
+                )
+            }
+        )
 
     @classmethod
     def from_environment(

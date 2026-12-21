@@ -27,6 +27,7 @@ from zep_dev.agent_sandboxes.spec import (
     SandboxSpec,
     VmStarting,
     VmStartupStatus,
+    Worktree,
     vm_startup_status,
 )
 from zep_dev.errors import ZepDevError
@@ -72,6 +73,9 @@ OPENSHELL_TOOLS = (
 )
 
 
+WORKSPACE = "default"
+
+
 @dataclass(frozen=True)
 class Gateway:
     """zep-dev's running OpenShell gateway. Returned only by openshell_gateway.ensure_running()."""
@@ -80,7 +84,10 @@ class Gateway:
     bin_dir: Path
 
     def command(self, *args: str) -> list[str]:
-        return [str(self.bin_dir / "openshell"), "-g", self.name, *args]
+        # Sandbox records are keyed by name alone. OPENSHELL_WORKSPACE must not hide a
+        # Sandbox whose Worktrees destroy would then remove.
+        bin = str(self.bin_dir / "openshell")
+        return [bin, "-g", self.name, "--workspace", WORKSPACE, *args]
 
 
 class TmpfsMount(BaseModel):
@@ -129,20 +136,29 @@ class GatewayStatus(_Response):
 
 class _SandboxList(_Response):
     sandboxes: list[OpenShellSandbox]
+    next_page_token: str = ""
 
 
 class _ProviderList(_Response):
     providers: list[OpenShellProvider]
 
 
-def driver_config(spec: SandboxSpec, binds: Sequence[Bind] = ()) -> DriverConfig:
-    """The VM memory tmpfs and a writable mount for each Bind."""
+def driver_config(
+    spec: SandboxSpec, binds: Sequence[Bind] = (), worktrees: Sequence[Worktree] = ()
+) -> DriverConfig:
+    """The VM memory tmpfs, writable working trees and shared Git metadata."""
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
     mounts = [
         BindMount(source=str(bind.source), target=str(bind.target)) for bind in binds
     ]
+    for tree in worktrees:
+        # A linked worktree's .git file names the Host administrative directory absolutely.
+        mounts.append(BindMount(source=str(tree.directory), target=str(tree.target)))
+        mounts.append(
+            BindMount(source=str(tree.common_dir), target=str(tree.common_dir))
+        )
     return DriverConfig(podman=PodmanDriverConfig(mounts=[memory, *mounts]))
 
 
@@ -152,6 +168,7 @@ def create_arguments(
     *,
     policy: Path,
     binds: Sequence[Bind] = (),
+    worktrees: Sequence[Worktree] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> list[str]:
@@ -174,11 +191,11 @@ def create_arguments(
         *(argument for name in providers for argument in ("--provider", name)),
         *(
             argument
-            for name, value in spec.create_environment().items()
+            for name, value in spec.create_environment(worktrees).items()
             for argument in ("--env", f"{name}={value}")
         ),
         "--driver-config-json",
-        driver_config(spec, binds).model_dump_json(),
+        driver_config(spec, binds, worktrees).model_dump_json(),
         "--detach",
         "--",
         "sh",
@@ -187,6 +204,7 @@ def create_arguments(
         "vm-keeper",
         # The trailing /. makes stat enter the virtiofs submount rather than stat its parent entry.
         *(f"{bind.target}/." for bind in binds),
+        *(f"{tree.target}/." for tree in worktrees),
     )
 
 
@@ -199,7 +217,15 @@ def status(gateway: Gateway) -> GatewayStatus:
 
 
 def list_sandboxes(gateway: Gateway) -> list[OpenShellSandbox]:
-    return _SandboxList.model_validate_json(_json(gateway, "sandbox", "list")).sandboxes
+    # A false absence here would allow cleanup of a Worktree still mounted in a Sandbox.
+    page = _SandboxList.model_validate_json(_json(gateway, "sandbox", "list"))
+    sandboxes = page.sandboxes
+    while page.next_page_token:
+        page = _SandboxList.model_validate_json(
+            _json(gateway, "sandbox", "list", "--page-token", page.next_page_token)
+        )
+        sandboxes.extend(page.sandboxes)
+    return sandboxes
 
 
 def find_sandbox(gateway: Gateway, name: SandboxName) -> OpenShellSandbox | None:
@@ -269,19 +295,26 @@ def create_sandbox(
     *,
     policy: Path,
     binds: Sequence[Bind] = (),
+    worktrees: Sequence[Worktree] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> None:
     arguments = create_arguments(
-        gateway, spec, policy=policy, binds=binds, providers=providers, cpus=cpus
+        gateway,
+        spec,
+        policy=policy,
+        binds=binds,
+        worktrees=worktrees,
+        providers=providers,
+        cpus=cpus,
     )
     try:
         run_quiet(*arguments)
     except ZepDevError as error:
         # OpenShell 0.1.12 reports the missing driver setting during create --detach.
-        if binds and "enable_bind_mounts = true" in str(error):
+        if (binds or worktrees) and "enable_bind_mounts = true" in str(error):
             raise ZepDevError(
-                "The running OpenShell gateway does not allow Binds. Stop the zep-dev"
+                "The running OpenShell gateway does not allow Binds or Worktrees. Stop the zep-dev"
                 " gateway when idle, then retry to load the updated configuration."
             ) from error
         raise
@@ -318,6 +351,33 @@ def _exec(
         script,
         "sh",
         *args,
+    )
+
+
+# Write to the Sandbox user's config, never the Host's shared .git/config. includeIf
+# gitdir: matches a linked worktree's administrative directory, <common>/worktrees/<id>,
+# not its checkout path.
+_WORKTREE_IDENTITY = """
+identity="$ZEP_DEV_STATE_DIR/identity-$1"
+git config --file "$identity" user.name "$3" &&
+git config --file "$identity" user.email "$4" &&
+git config --global --add "includeIf.gitdir:$2/worktrees/.path" "$identity"
+"""
+
+
+def configure_worktree_identity(
+    gateway: Gateway, tree: Worktree, user_name: str, user_email: str
+) -> None:
+    run_quiet(
+        *_exec(
+            gateway,
+            tree.sandbox,
+            _WORKTREE_IDENTITY,
+            tree.directory.name,
+            str(tree.common_dir),
+            user_name,
+            user_email,
+        )
     )
 
 

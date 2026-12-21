@@ -2,14 +2,16 @@ import json
 import subprocess
 from datetime import UTC
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 
 from tests.support.clock import FakeClock
 from tests.support.execution import FakeExecuteFactory, option_value
+from tests.support.git import git
 from tests.support.openshell import IMAGE
-from zep_dev.agent_sandboxes import openshell
+from zep_dev.agent_sandboxes import openshell, worktrees
 from zep_dev.agent_sandboxes.openshell import (
     Gateway,
     create_arguments,
@@ -25,6 +27,7 @@ from zep_dev.agent_sandboxes.spec import (
     VmReady,
     VmStarting,
     VmStartupStatus,
+    Worktree,
     sandbox_name,
 )
 from zep_dev.errors import ZepDevError
@@ -91,8 +94,17 @@ def test_create_sizes_the_sandbox_for_the_vm_and_all_host_cpus() -> None:
     assert option_value(arguments, "--cpu") == "12"
 
 
-def test_every_openshell_command_names_the_zep_dev_gateway() -> None:
-    assert create()[:3] == ["/opt/openshell/bin/openshell", "-g", "zep-dev"]
+def test_every_openshell_command_names_the_zep_dev_gateway_and_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENSHELL_WORKSPACE", "other")
+    assert create()[:5] == [
+        "/opt/openshell/bin/openshell",
+        "-g",
+        "zep-dev",
+        "--workspace",
+        "default",
+    ]
 
 
 def test_credentials_reach_openshell_only_through_child_environment(
@@ -362,8 +374,14 @@ def test_denials_read_the_gateways_whole_buffer_and_follow_only_when_asked(
 ) -> None:
     arguments = openshell.log_arguments(GATEWAY, SPEC.name, follow=follow)
 
-    assert arguments[3:] == ["logs", "hcs", "--source", "sandbox", "-n", "2000"] + (
-        ["--tail"] if follow else []
+    assert arguments == GATEWAY.command(
+        "logs",
+        "hcs",
+        "--source",
+        "sandbox",
+        "-n",
+        "2000",
+        *(["--tail"] if follow else []),
     )
 
 
@@ -443,3 +461,75 @@ def test_running_gateway_without_bind_support_explains_how_to_reload_it(
             providers=(),
             cpus=2,
         )
+
+
+def test_worktree_mounts_only_its_files_and_absolute_git_directory() -> None:
+    tree = Worktree(
+        common_dir=Path("/home/user/my repos/app/.git"),
+        sandbox=SPEC.name,
+        ownership_id=uuid4(),
+    )
+    args = create_arguments(
+        GATEWAY,
+        SPEC,
+        worktrees=[tree],
+        policy=Path("policy.yaml"),
+        providers=(),
+        cpus=2,
+    )
+    config = json.loads(option_value(args, "--driver-config-json"))
+    _, files, metadata = config["podman"]["mounts"]
+    assert files["source"] == f"/home/user/my repos/worktrees/{SPEC.name}/app"
+    assert files["target"] == "/home/dev/git/app"
+    assert metadata["source"] == metadata["target"] == str(tree.common_dir)
+    assert not files["read_only"] and not metadata["read_only"]
+    assert f"ZEP_DEV_WORKTREE_GIT_DIRS={tree.common_dir}" in args
+    assert args[-1] == "/home/dev/git/app/."
+
+
+def test_sandbox_discovery_checks_later_pages_before_worktree_cleanup(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    fake_execute(openshell).on(
+        *GATEWAY.command("sandbox", "list", "-o", "json"),
+        stdout=json.dumps({"sandboxes": [], "next_page_token": "next"}),
+    ).on(
+        *GATEWAY.command("sandbox", "list", "--page-token", "next", "-o", "json"),
+        stdout=json.dumps({"sandboxes": [{"name": "hcs", "phase": "Ready"}]}),
+    )
+    assert openshell.find_sandbox(GATEWAY, SPEC.name) == openshell.OpenShellSandbox(
+        name="hcs", phase="Ready"
+    )
+
+
+def test_worktree_identity_is_scoped_to_that_repository_in_the_sandbox(
+    fake_execute: FakeExecuteFactory,
+    host_repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = worktrees.plan(host_repository, SPEC.name)
+    worktrees.create(planned)
+    tree = planned.worktree
+    git("config", "--unset", "user.email", cwd=host_repository)
+    config = tree.common_dir / "config"
+    before = config.read_bytes()
+    calls = fake_execute(openshell).on(*GATEWAY.command("sandbox", "exec"))
+    openshell.configure_worktree_identity(
+        GATEWAY, tree, planned.user_name, planned.user_email
+    )
+    [call] = calls.calls
+    monkeypatch.setenv("ZEP_DEV_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+    subprocess.run(call.args[call.args.index("--") + 1 :], check=True)
+    assert (
+        subprocess.check_output(
+            ["git", "config", "user.email"], cwd=tree.directory, text=True
+        ).strip()
+        == planned.user_email
+    )
+    assert (
+        subprocess.run(["git", "config", "user.email"], cwd=host_repository).returncode
+        == 1
+    )
+    assert config.read_bytes() == before

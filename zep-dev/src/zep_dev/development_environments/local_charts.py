@@ -1,7 +1,8 @@
 """Package caller-owned working-tree charts, and their application images, into local state."""
 
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -94,10 +95,62 @@ def build_secrets() -> dict[str, Path]:
     return {name: path for name, path in secrets.items() if path.is_file()}
 
 
+@contextmanager
+def image_build_context(repo: Path) -> Iterator[Path]:
+    """Keep the working files, but make linked worktree Git metadata self-contained."""
+    if not (repo / ".git").is_file():
+        yield repo
+        return
+    # Application Dockerfiles mount .git from the build context, but a worktree's
+    # gitfile points outside it. Clone only the objects, refs and index, without
+    # hardlinks back into the Host repository, then copy the working files Git does not ignore:
+    # what a CI checkout holds, plus local edits and untracked files.
+    with TemporaryDirectory(prefix="zep-dev-build-") as temp:
+        context = Path(temp)
+        execute(
+            "git",
+            "clone",
+            "--quiet",
+            "--no-checkout",
+            "--no-local",
+            "--single-branch",
+            str(repo),
+            str(context),
+            skip_resolve=True,
+        )
+        # Without an index, every tracked file would look deleted to Git in the build.
+        execute("git", "-C", str(context), "read-tree", "HEAD", skip_resolve=True)
+        listed = execute(
+            "git",
+            "-C",
+            str(repo),
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            capture_stdout=True,
+            skip_resolve=True,
+        ).stdout
+        for name in filter(None, listed.split("\0")):
+            source, target = repo / name, context / name
+            if not source.is_symlink() and not source.exists():
+                continue  # deleted in the working tree
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir() and not source.is_symlink():
+                shutil.copytree(source, target, symlinks=True)  # a submodule
+            else:
+                shutil.copy2(source, target, follow_symlinks=False)
+        yield context
+
+
 def build_local_image(repo: Path, image: str, archive: Path) -> str:
     """Build the checkout's image, save it to archive, and return its tag."""
     engine = choose_engine()
-    image_id = build_image(engine, repo, build_secrets(), archive.with_suffix(".iid"))
+    with image_build_context(repo) as context:
+        image_id = build_image(
+            engine, context, build_secrets(), archive.with_suffix(".iid")
+        )
     # Derived from the content, so a tag always names the same image.
     tag = f"local-{image_id.removeprefix('sha256:')[:12]}"
     tag_image(engine, image_id, f"{image}:{tag}")

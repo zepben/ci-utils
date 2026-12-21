@@ -10,7 +10,7 @@ Tests: `tests/agent_sandboxes/`.
 Give an Agent an isolated environment in which it can edit code, commit changes,
 build images and run integration tests without access to the Host's Podman socket.
 The Developer chooses at creation whether to give the Agent an independent
-Clone or direct write access to a Host working tree through a Bind.
+Clone, a separate Worktree sharing Host Git state, or a Bind of existing files.
 
 Agents manage Environments with ordinary zep-dev commands inside a Sandbox. This
 context does not manage those Environments, build the Sandbox image, configure the
@@ -25,6 +25,7 @@ Developer's Agent providers or install the Podman host's KVM CDI specification.
 | Repository selection | Sandbox's operational directory on the Host | Fixed at creation; destruction removes the directory |
 | Cloned branches and working tree | Sandbox repository | Git and filesystem operations inside the Sandbox |
 | Bound branches and working tree | Host repository | Git and filesystem operations on either side |
+| Managed Worktree | Host checkout beside the main working tree | Git creates and removes it. The Host retains the branch. |
 | Fetched branches | Remote-tracking refs in the Host repository | Git fetch; the refs survive destruction |
 | VM startup result | Status file in the Sandbox | VM keeper at each start |
 | Provider credentials | OpenShell gateway | Provider management, independent of any one Sandbox |
@@ -53,13 +54,16 @@ Upstream and downstream describe contract direction, as in the
 
 Treat everything running inside the Sandbox, including the VM, as untrusted by the Host.
 
-- Only an explicit Bind grants write access to a Host working tree. It includes
+- An explicit Bind grants write access to an existing Host working tree, including
   `.git`, hooks, configuration, ignored files and uncommitted work. The Developer
   trusts the Agent with that repository, including code the Host may later run.
+- Worktrees give the Agent writable access to the Host Git common directory,
+  including other worktrees' administrative data. A lock guards against pruning
+  and accidental replacement, not a malicious writer with the same access.
 - For Clones, transfer commits over Git's SSH transport. Use the Host's records
   to determine where to fetch branches, never paths supplied by the Agent.
-  Refuse Binds overlapping zep-dev state, selected Clone Git common directories
-  or other Binds.
+  Refuse overlapping mounts, including overlaps with zep-dev state and selected
+  Clone Git common directories.
 - Run builds and Kind clusters using the VM's Podman, never the Host's Podman socket.
 - VM traffic leaves through the OpenShell sandbox, so the Sandbox policy applies
   to it too. OpenShell substitutes provider credentials at allowed endpoints.
@@ -84,8 +88,8 @@ Tests: `test_sandbox_image.py`, `test_spec.py`,
   tmpfs and outer Sandbox limit separately.
 - The VM keeper is the Sandbox's main process. It initialises the VM once from
   the baked disk. The VM shares the Sandbox's `~/git` and `~/.config/containers`,
-  so it sees both Binds and Sandbox repositories cloned after startup. On every
-  boot the keeper traverses each Bind in the guest to activate the lazy virtiofs
+  plus each Worktree's Git common directory at its original absolute path. On
+  every boot the keeper traverses each Bind and Worktree in the guest to activate the lazy virtiofs
   submount before Kind or other containers mount the parent directory.
 - At each start the keeper refreshes proxy trust and placeholder files, starts the
   VM, configures guest trust, attempts to bound guest writeback, then lists and
@@ -101,6 +105,7 @@ Tests: `test_sandbox_policy.py`.
 
 - Every Sandbox gets the packaged policy, with the Sandbox runtime directory and
   the VM memory directory added by a structured edit (`sandbox_policy.render`).
+  Worktrees additionally require their Git common directories to be writable.
 - Landlock is a hard requirement: if the filesystem section cannot be applied, the
   OpenShell sandbox fails to start rather than running with it partly applied
   (OpenShell v0.1.12, how-it-works/policies/schema).
@@ -154,7 +159,7 @@ Tests: `test_providers.py`, `test_openshell_gateway.py`,
   the Sandbox ready only after all clones succeed. If any fail, report the
   failures, keep the Sandbox for recovery and skip `--enter`.
 
-### Repository selection, cloning and binding
+### Repository selection
 
 Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
@@ -164,7 +169,7 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
   Repositories the Agent creates independently are not part of automatic recovery.
 - Preflight requires the requested path to lie inside the working tree Git reports.
   Host Git commands ignore inherited [repository-local variables](https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---local-env-vars)
-  so the caller's repository cannot override the selection. For both modes refuse
+  so the caller's repository cannot override the selection. For every mode refuse
   HTTP(S) userinfo in the first fetch URL for `origin` without printing the URL.
 - A Clone requires a Git identity and a checked-out branch with a commit. The
   resolved Git common directory identifies the repository across worktrees.
@@ -174,12 +179,28 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 - `repositories.sandbox_repository_name` derives the Sandbox repository name from the
   main worktree or bare repository, preserving relative paths between siblings.
   Binds use the working tree name under the same `~/git` directory. Refuse
-  duplicate names across both modes, including two worktrees of one repository.
+  duplicate names across all modes, including two worktrees of one repository.
 - Clone pushes the selected branch's tip at transfer time and the tags, not
   working-tree changes. Switching the Host worktree during VM startup does not
   change the selected branch. The Sandbox repository checks out its own branch
   without an upstream. Later pushes update remote-tracking refs without moving
   the Agent's branch.
+
+### Managed Worktrees
+
+Tests: `test_worktrees.py`, `test_lifecycle.py`, `test_openshell.py`, `test_vm_keeper.py`.
+
+- Resolve the Host commit and Git identity during Preflight. Use the Sandbox
+  name as the local branch. Reuse an available branch without changing its tip,
+  or create it from the selected commit. Refuse an occupied branch or destination.
+- Git creates a locked checkout in `worktrees/NAME/<repo>` beside the main
+  working tree. The working tree appears as `~/git/<repo>` in the Sandbox.
+  Keep native absolute Git pointers. Share only the checkout and its common
+  directory, not the main working files. The Sandbox config scopes the Host Git
+  identity to this repository without writing to the Host configuration.
+- Git locks protect managed Worktrees from pruning. Disable automatic pruning
+  of invisible Host worktrees with `gc.worktreePruneExpire=never` in the Sandbox.
+  This does not prevent explicit `git worktree prune`.
 
 ### Destruction
 
@@ -190,7 +211,11 @@ fetched branches on the Host. It requires a readable selection and, only for
 Clones, OpenShell phase `Ready`. Binds require no checks or fetching. Deleting
 the Sandbox removes the mounts, not the Host files or any changes to them.
 
-Before fetching any branches, check every Clone:
+Before fetching any branches, check every Worktree and Clone:
+
+- A managed Worktree must match the recorded repository, location and unique
+  Git lock reason, even with `--discard`. Normally it must also be clean and on
+  a branch. Shared stashes are not Worktree-local and do not block removal.
 
 - The Sandbox repository has a checked-out branch with a commit, a clean index
   and working tree (including non-ignored untracked files), and no stashes.
@@ -203,8 +228,14 @@ any check or fetch fails, keep the Sandbox and Host record intact. Earlier
 successful fetches remain on the Host. A missing or incomplete clone can block
 destruction; recover work manually before using `destroy --discard`.
 
-`destroy --discard` skips checks and fetching. It requires neither a readable
-selection nor a running Sandbox.
+After deleting the Sandbox, recheck ownership and let Git remove each managed
+Worktree. Never remove a branch or recursively delete a Worktree. Keep the Host
+record until cleanup succeeds. `destroy` can finish that cleanup without a
+Sandbox, including after partial creation. Skip only destinations with neither
+files nor registration. Refuse a missing checkout with an existing registration.
+
+`destroy --discard` skips unfinished-work checks and fetching. It can remove a
+dirty managed Worktree, but cannot remove a Worktree without proof of ownership.
 
 These operations assume no concurrent writers. Fetching branches does not preserve
 ignored files, extra worktrees, tag-only commits or reflogs.
@@ -217,7 +248,7 @@ Tests: `test_lifecycle.py`, `test_cli.py`, `test_openshell.py`.
   Sandbox. A failed Podman query leaves nodes unknown and supersedes a previous
   ready message. On other phases `describe` runs nothing inside the Sandbox.
 - `shell` enters the Bind for a path inside its specific Host working tree,
-  or the Clone matching the Host Git common directory. If the directory is missing, warn and start in HOME.
+  or the Clone or Worktree matching the Host Git common directory. If the directory is missing, warn and start in HOME.
   From elsewhere, start in HOME. `ssh-config` prints OpenShell's `Host` block.
 - `denials` reads the supervisor's rolling log buffer and can follow new events.
 
@@ -241,11 +272,14 @@ the known Sandbox URL without importing tags or pruning previously fetched branc
 `SandboxHostPaths` locates each Sandbox's operational directory under
 `$XDG_STATE_HOME/zep-dev/sandboxes/NAME` (default state home `~/.local/state`).
 Refuse a symlink at that directory. Before creating a new Sandbox, remove any
-stale directory for that name.
+stale directory for that name unless it records Worktrees. In that case
+require the Developer to finish cleanup with `destroy` before reusing the name.
 
-- Write `repositories` atomically once as JSON. Both arrays are required:
+- Write `repositories` atomically once as JSON. Two arrays are required:
   `clones` holds absolute Git common directories and `binds` holds absolute
-  working tree roots. Read old records as clone-only (one absolute path per
+  working tree roots. `worktrees` records the common directory, Sandbox name
+  and unique ownership ID for each managed Worktree. Its absence in old JSON
+  means no Worktrees. Read pre-JSON records as clone-only (one absolute path per
   line, empty means none). A missing record means the selection is unknown.
   `describe` shows the selection even when stopped or after a failed clone.
 - `ssh_config` holds OpenShell's `Host` block. Refresh it before use so changes
@@ -266,14 +300,16 @@ stale directory for that name.
 ## Creation flow
 
 ```
-create NAME [--clone [PATH]]... [--bind [PATH]]... [--enter]
+create NAME [--clone [PATH]]... [--bind [PATH]]... [--worktree [PATH]]... [--enter]
   ensure_running       resolve the pinned tools, start or check the gateway
   preflight            resolve inputs and plan providers
   record               write the complete selection on the Host
-  create_sandbox       missing providers, policy, image ID, Binds, environment and keeper
+  worktree             create locked Host checkouts, retaining all branches
+  create_sandbox       missing providers, policy, image ID, mounts, environment and keeper
   wait_until_ready     OpenShell phase
   wait_for_vm_startup  keeper startup result
-  clone                transfer each selected branch and tags, check out
+  identity             configure Worktree identities in the Sandbox
+  clone                transfer each selected Clone branch and tags, check out
   shell                only if requested and all clones succeeded
 ```
 
@@ -286,6 +322,7 @@ create NAME [--clone [PATH]]... [--bind [PATH]]... [--enter]
 | `cli.py` | CLI | Parses arguments, prints results |
 | `host_files.py` | Integration | Private, atomic replacement of Host state and credentials |
 | `repositories.py` | Integration | Repository selection, Git over SSH and checks before destruction |
+| `worktrees.py` | Integration | Plan, create, verify and remove managed Git worktrees |
 | `providers.py` | Integration | Provider profiles and credentials |
 | `sandbox_image.py`, `sandbox_policy.py`, `resources.py` | Integration | Local image contract, policy and packaged files |
 | `openshell.py`, `openshell_gateway.py` | Integration | OpenShell's CLI and formats; zep-dev's OpenShell gateway |
@@ -336,3 +373,7 @@ name and an otherwise idle test environment. Do not restart a shared gateway.
    to files and `.git` in the Bind reach the Host. Build an image and run a container mounting `~/git`;
    verify it can write the Bind before and after Sandbox restart. Destroy and
    verify only the Clone was fetched and the bound files remain on the Host.
+8. Create two Sandboxes with `--worktree` for the same repository. Verify
+   separate working files and indexes, shared branches, Git access in the VM,
+   and `make integration-test` in HCS. Check dirty removal is refused, then
+   discard only the disposable task. Verify both branches and the sibling remain.

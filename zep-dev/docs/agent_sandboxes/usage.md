@@ -30,6 +30,35 @@ git diff HEAD...hcs-auth/auth-check
 git merge --ff-only hcs-auth/auth-check
 ```
 
+## Worktree for a parallel task
+
+```sh
+# From ~/git/hosting-capacity-service
+zep-dev sandbox create hcs-auth --worktree --enter
+```
+
+The Agent works in `~/git/hosting-capacity-service` in the Sandbox. Open
+`~/git/worktrees/hcs-auth/hosting-capacity-service` on the Host to see the same
+files, including uncommitted edits. Your original working files and index stay
+separate. You see commits on `hcs-auth` immediately, without fetching.
+
+`--worktree` creates the Sandbox-named branch from the selected commit, or
+reuses the existing local branch without resetting it. Git refuses a branch
+already checked out elsewhere. The Host path is `worktrees/<sandbox>/<repo>`
+beside the main working tree. Use Git 2.48 or newer, configure `user.name` and
+`user.email`, and make sure the Podman host sees these paths as dev-env does.
+
+**Worktrees separate files, not Git permissions.** The Agent can change shared
+branches, tags, configuration and hooks. Use `--clone` for independent Git state.
+Run worktree administration on the Host: `git worktree prune` inside the Sandbox
+can remove registrations for other Host worktrees it cannot see. Do not unlock,
+move or replace a managed Worktree while the Sandbox owns it.
+
+```sh
+# Select several repositories for the same task.
+zep-dev sandbox create investigation --worktree --worktree ../energy-workbench-server --bind ../ci-utils
+```
+
 ## Bind to edit Host files directly
 
 ```sh
@@ -46,8 +75,8 @@ need to review changes before they reach the Host.
 zep-dev rejects credentials in the first HTTP(S) fetch URL for `origin`. It does
 not scan additional URLs, push URLs, other remotes or files for secrets.
 
-Repeat either option for more repositories. Without a path, each selects the
-working tree containing the current directory. Both appear under `~/git/<name>`
+Repeat any option for more repositories. Without a path, each selects the
+working tree containing the current directory. All appear under `~/git/<name>`
 in the Sandbox. Names must be unique. A Bind requires a real `.git` directory,
 not a linked worktree. The resolved path must refer to the same directory on
 the Podman host as in dev-env. Podman relabels the Host tree for shared SELinux
@@ -59,8 +88,8 @@ access. Virtual environments and caches with absolute Host paths may need rebuil
 zep-dev sandbox shell hcs-auth
 ```
 
-Run it from a bound working tree or a Clone's Host repository to enter the
-corresponding directory. A Bind already shares the Host's files and Git history.
+Run it from a bound working tree or any checkout of a selected Clone or
+Worktree's Host repository to enter the corresponding directory. A Bind already shares the Host's files and Git history.
 
 For a Clone, send new commits from the Host with `git push hcs-auth auth-check`.
 The Agent integrates `host/auth-check`. **Omitting the branch pushes all local branches.**
@@ -78,11 +107,22 @@ Then destroy the Sandbox and create it again.
 
 ## Cleanup
 
-Stop writers first. From dev-env, run `zep-dev sandbox destroy hcs-auth`.
-It checks every Clone, fetches all its local branches, then deletes the
-Sandbox and VM. Uncommitted changes, detached HEADs, stashes or failed fetches
-in Clones block destruction. Ignored files in Clones are lost. The remotes stay on the Host.
-Binds are unmounted without fetching. Their files and Git changes stay on the Host.
+Stop writers first. `zep-dev sandbox destroy hcs-auth` checks for unfinished
+work and fetches Clone branches before deleting the Sandbox and VM.
 
-**`--discard` deletes the entire Sandbox without checking for unfinished work or
-fetching. There is no prompt.** Work held only in the Sandbox is lost.
+- **Clone:** a dirty checkout, detached HEAD, stash or failed fetch blocks deletion.
+  The Host keeps the remote and fetched branches.
+- **Worktree:** a dirty checkout or detached HEAD blocks deletion. After deleting
+  the Sandbox, zep-dev removes the managed checkout. Host branches and shared
+  stashes remain. Recreate with the same name to resume on that branch.
+- **Bind:** no checks or fetching. The Host keeps the working tree and all edits.
+
+Ignored files in Clones and managed Worktrees are disposable. **`--discard` skips
+fetching and deletes unfinished work, including uncommitted Host files in managed
+Worktrees. There is no prompt.** It does not override Worktree ownership checks.
+
+If `create` stops after the Worktrees exist, for example on Ctrl-C, the Sandbox may
+lack their Git identities or Clones. Destroy it and create it again.
+If provisioning or cleanup stops partway through, run `zep-dev sandbox destroy NAME`
+again to clean up recorded Worktrees even when no Sandbox exists. If ownership
+cannot be verified, inspect `git worktree list --porcelain` on the Host first.

@@ -93,6 +93,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
         *,
         machine_exists: bool,
         binds: tuple[str, ...] = (),
+        git_dirs: tuple[str, ...] = (),
         kind_nodes: tuple[str, ...] = (),
         init_status: int = 0,
         start_status: int = 0,
@@ -114,6 +115,7 @@ def run_vm_keeper(tmp_path: Path) -> RunVmKeeper:
             | placeholders
             | {
                 "ZEP_DEV_VM_DISK": VM_DISK,
+                "ZEP_DEV_WORKTREE_GIT_DIRS": ":".join(git_dirs),
                 "PATH": f"{bin_dir}:/usr/bin:/bin",
                 "HOME": str(home),
                 "XDG_RUNTIME_DIR": str(tmp_path / "run"),
@@ -383,3 +385,17 @@ def test_an_inaccessible_bind_prevents_vm_readiness(run_vm_keeper: RunVmKeeper) 
         machine_exists=True, binds=("/home/dev/git/hcs/.",), ssh_fails=True
     )
     assert run.status == "failed: accessing Binds in the VM"
+
+
+def test_vm_shares_each_worktree_common_directory_at_its_host_path(
+    run_vm_keeper: RunVmKeeper,
+) -> None:
+    dirs = ("/home/u/my repos/one/.git", "/home/u/my repos/two/.git")
+    run = run_vm_keeper(
+        machine_exists=False, git_dirs=dirs, binds=("/home/dev/git/one/.",)
+    )
+    [init] = [c for c in run.podman_calls if c.startswith("machine init")]
+    for directory in dirs:
+        assert f"--volume {directory}:{directory}" in init
+    assert "machine ssh vm stat -- /home/dev/git/one/." in run.podman_calls
+    assert run.status == "ready"

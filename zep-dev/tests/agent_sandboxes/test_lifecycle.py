@@ -802,6 +802,20 @@ def test_clone_and_bind_cannot_share_a_sandbox_destination(
     assert "create" not in fake_openshell.operations()
 
 
+def test_creating_a_worktree_does_not_require_a_git_identity(
+    fake_openshell: FakeOpenShell, tmp_path: Path
+) -> None:
+    repository = init_repository(tmp_path / "project")
+    head = commit_all(repository, "Initial")
+    fake_openshell.providers |= OURS
+
+    create(worktrees=(repository,))
+
+    [tree] = fake_openshell.created[HCS].worktrees
+    assert git("branch", "--show-current", cwd=tree.directory) == HCS
+    assert git("rev-parse", "HEAD", cwd=tree.directory) == head
+
+
 def test_worktree_is_recorded_before_provisioning_and_cleanup_can_resume(
     fake_openshell: FakeOpenShell, host_repository: Path
 ) -> None:

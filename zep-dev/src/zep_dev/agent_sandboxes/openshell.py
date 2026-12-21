@@ -368,33 +368,6 @@ def _exec(
     )
 
 
-# Write to the Sandbox user's config, never the Host's shared .git/config. includeIf
-# gitdir: matches a linked worktree's administrative directory, <common>/worktrees/<id>,
-# not its checkout path.
-_WORKTREE_IDENTITY = """
-identity="$ZEP_DEV_STATE_DIR/identity-$1"
-git config --file "$identity" user.name "$3" &&
-git config --file "$identity" user.email "$4" &&
-git config --global --add "includeIf.gitdir:$2/worktrees/.path" "$identity"
-"""
-
-
-def configure_worktree_identity(
-    gateway: Gateway, tree: Worktree, user_name: str, user_email: str
-) -> None:
-    run_quiet(
-        *_exec(
-            gateway,
-            tree.sandbox,
-            _WORKTREE_IDENTITY,
-            tree.directory.name,
-            str(tree.common_dir),
-            user_name,
-            user_email,
-        )
-    )
-
-
 # Waits inside the Sandbox, so one exec covers the VM's first start, which takes minutes.
 # Meanwhile it shows the VM keeper's lines from its log on stderr, but not podman machine's,
 # which are written for someone running it by hand. The status is read before new lines are

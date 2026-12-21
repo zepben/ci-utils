@@ -9,9 +9,8 @@ from pydantic import SecretStr
 
 from tests.support.clock import FakeClock
 from tests.support.execution import FakeExecuteFactory, option_value
-from tests.support.git import git
 from tests.support.openshell import IMAGE
-from zep_dev.agent_sandboxes import openshell, worktrees
+from zep_dev.agent_sandboxes import openshell
 from zep_dev.agent_sandboxes.openshell import (
     Gateway,
     create_arguments,
@@ -526,36 +525,3 @@ def test_sandbox_discovery_checks_later_pages_before_worktree_cleanup(
     assert openshell.find_sandbox(GATEWAY, SPEC.name) == openshell.OpenShellSandbox(
         name="hcs", phase="Ready"
     )
-
-
-def test_worktree_identity_is_scoped_to_that_repository_in_the_sandbox(
-    fake_execute: FakeExecuteFactory,
-    host_repository: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = worktrees.plan(host_repository, SPEC.name)
-    worktrees.create(planned)
-    tree = planned.worktree
-    git("config", "--unset", "user.email", cwd=host_repository)
-    config = tree.common_dir / "config"
-    before = config.read_bytes()
-    calls = fake_execute(openshell).on(*GATEWAY.command("sandbox", "exec"))
-    openshell.configure_worktree_identity(
-        GATEWAY, tree, planned.user_name, planned.user_email
-    )
-    [call] = calls.calls
-    monkeypatch.setenv("ZEP_DEV_STATE_DIR", str(tmp_path))
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
-    subprocess.run(call.args[call.args.index("--") + 1 :], check=True)
-    assert (
-        subprocess.check_output(
-            ["git", "config", "user.email"], cwd=tree.directory, text=True
-        ).strip()
-        == planned.user_email
-    )
-    assert (
-        subprocess.run(["git", "config", "user.email"], cwd=host_repository).returncode
-        == 1
-    )
-    assert config.read_bytes() == before

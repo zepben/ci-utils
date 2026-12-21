@@ -45,8 +45,13 @@ separate. You see commits on `hcs-auth` immediately, without fetching.
 `--worktree` creates the Sandbox-named branch from the selected commit, or
 reuses the existing local branch without resetting it. Git refuses a branch
 already checked out elsewhere. The Host path is `worktrees/<sandbox>/<repo>`
-beside the main working tree. Use Git 2.48 or newer, configure `user.name` and
-`user.email`, and make sure the Podman host sees these paths as dev-env does.
+beside the main working tree. Use Git 2.48 or newer and make sure the Podman
+host sees these paths as dev-env does.
+
+Creating a Worktree does not require a Git identity. Before committing, run
+`git var GIT_AUTHOR_IDENT` in the Sandbox Worktree to check which identity Git
+will use. Git reads the shared repository config and any global config you mount;
+zep-dev does not copy your Host identity or write to the mounted config.
 
 **Worktrees separate files, not Git permissions.** The Agent can change shared
 branches, tags, configuration and hooks. Use `--clone` for independent Git state.
@@ -122,7 +127,7 @@ fetching and deletes unfinished work, including uncommitted Host files in manage
 Worktrees. There is no prompt.** It does not override Worktree ownership checks.
 
 If `create` stops after the Worktrees exist, for example on Ctrl-C, the Sandbox may
-lack their Git identities or Clones. Destroy it and create it again.
+not exist yet or its Clones may be incomplete. Destroy it and create it again.
 If provisioning or cleanup stops partway through, run `zep-dev sandbox destroy NAME`
 again to clean up recorded Worktrees even when no Sandbox exists. If ownership
 cannot be verified, inspect `git worktree list --porcelain` on the Host first.

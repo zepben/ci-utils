@@ -111,10 +111,6 @@ def create(
         progress(f"Worktree {item.worktree.directory}: {action} branch {name}")
         worktrees.create(item)
     create_sandbox(gateway, plan, progress)
-    for item in plan.worktree_plans:
-        openshell.configure_worktree_identity(
-            gateway, item.worktree, item.user_name, item.user_email
-        )
     if plan.clones:
         _clone_repositories(gateway, plan, progress)
     progress(f"Sandbox {name} ready")

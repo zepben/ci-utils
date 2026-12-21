@@ -190,14 +190,14 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
 
 Tests: `test_worktrees.py`, `test_lifecycle.py`, `test_openshell.py`, `test_vm_keeper.py`.
 
-- Resolve the Host commit and Git identity during Preflight. Use the Sandbox
+- Resolve the starting commit for a new branch during Preflight. Use the Sandbox
   name as the local branch. Reuse an available branch without changing its tip,
   or create it from the selected commit. Refuse an occupied branch or destination.
 - Git creates a locked checkout in `worktrees/NAME/<repo>` beside the main
   working tree. The working tree appears as `~/git/<repo>` in the Sandbox.
   Keep native absolute Git pointers. Share only the checkout and its common
-  directory, not the main working files. The Sandbox config scopes the Host Git
-  identity to this repository without writing to the Host configuration.
+  directory, not the main working files. Worktree creation neither requires nor
+  configures a Git identity. Git resolves it in the Sandbox when committing.
 - Git locks protect managed Worktrees from pruning. Disable automatic pruning
   of invisible Host worktrees with `gc.worktreePruneExpire=never` in the Sandbox.
   This does not prevent explicit `git worktree prune`.
@@ -308,7 +308,6 @@ create NAME [--clone [PATH]]... [--bind [PATH]]... [--worktree [PATH]]... [--ent
   create_sandbox       missing providers, policy, image ID, mounts, environment and keeper
   wait_until_ready     OpenShell phase
   wait_for_vm_startup  keeper startup result
-  identity             configure Worktree identities in the Sandbox
   clone                transfer each selected Clone branch and tags, check out
   shell                only if requested and all clones succeeded
 ```
@@ -373,7 +372,8 @@ name and an otherwise idle test environment. Do not restart a shared gateway.
    to files and `.git` in the Bind reach the Host. Build an image and run a container mounting `~/git`;
    verify it can write the Bind before and after Sandbox restart. Destroy and
    verify only the Clone was fetched and the bound files remain on the Host.
-8. Create two Sandboxes with `--worktree` for the same repository. Verify
-   separate working files and indexes, shared branches, Git access in the VM,
+8. Create two Sandboxes with `--worktree` for the same repository. For one,
+   mount `~/.gitconfig` read-only and check `git var GIT_AUTHOR_IDENT` in the
+   Sandbox Worktree. Verify separate working files and indexes, shared branches, Git access in the VM,
    and `make integration-test` in HCS. Check dirty removal is refused, then
    discard only the disposable task. Verify both branches and the sibling remain.

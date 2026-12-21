@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from zep_dev.agent_sandboxes.repositories import (
     checked_origin,
-    git_setting,
     run_git,
     sandbox_repository_name,
     working_tree,
@@ -20,8 +19,6 @@ class WorktreePlan:
     worktree: Worktree
     # None means check out the existing local branch, not the Host's current HEAD.
     start_commit: str | None
-    user_name: str
-    user_email: str
 
 
 def _git(tree: Worktree, *args: str) -> str:
@@ -101,12 +98,7 @@ def plan(path: Path, sandbox: SandboxName) -> WorktreePlan:
                 f"Repository {root}: no commit to start branch {sandbox} from"
             )
         start_commit = head.stdout.strip()
-    return WorktreePlan(
-        tree,
-        start_commit,
-        git_setting(root, "user.name"),
-        git_setting(root, "user.email"),
-    )
+    return WorktreePlan(tree, start_commit)
 
 
 def create(plan: WorktreePlan) -> None:

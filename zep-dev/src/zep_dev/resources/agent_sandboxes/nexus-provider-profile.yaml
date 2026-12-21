@@ -1,0 +1,37 @@
+# zep-dev's Nexus OpenShell provider profile. zep-dev adds the id when it imports this file:
+# zep-dev-nexus-<hash of this file>, so a changed profile gets a new name.
+#
+# Credential scope:  NEXUS_USERNAME and NEXUS_PASSWORD, sent together as Basic
+#                    authorization (Maven, npm's _auth) to the endpoint below and
+#                    nowhere else. The proxy resolves both placeholders in the
+#                    decoded Basic value.
+# Endpoint access:   nexus.z.zepben.cloud read-only: Maven and npm resolve, deploys
+#                    and publishes are denied, whatever the Nexus user may do.
+
+display_name: Nexus
+description: Zepben's Nexus repositories (Maven, npm)
+category: other
+# auth_style bearer binds the Authorization header, which also accepts Basic user:<placeholder>
+# (OpenShell's provider profiles docs); OpenShell has no basic style.
+credentials:
+  - name: username
+    description: Nexus username
+    env_vars: [NEXUS_USERNAME]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+  - name: password
+    description: Nexus password
+    env_vars: [NEXUS_PASSWORD]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [username, password]
+endpoints:
+  - host: nexus.z.zepben.cloud
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+binaries: ["/**"]

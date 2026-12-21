@@ -1,0 +1,192 @@
+#!/bin/sh
+# Main process of every Sandbox: initialises the VM on first start; starts it and its Kind nodes on every start;
+# bounds the guest's unwritten data, because a Sandbox stop kills the VM within seconds.
+# Before the VM starts, copies the proxy CA into the trust directory and writes the credential files, which hold
+# only placeholders. OpenShell's proxy terminates TLS for every host and replaces them at their providers' hosts, so
+# the VM must trust its CA.
+exec </dev/null                                   # podman machine reads stdin (K2)
+state=${ZEP_DEV_STATE_DIR:?}; mkdir -p "$state"; exec >>"$state/vm.log" 2>&1
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman
+machine=${ZEP_DEV_VM_MACHINE:?}
+trust=${ZEP_DEV_TRUST_DIR:?}                      # shared into the VM, and mounted into its containers, at this path
+store_password=changeit                           # the trust store holds only public certificates; keytool needs one
+java_trust="-Djavax.net.ssl.trustStore=$trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=$store_password"
+log()    { echo "$(date -Is) vm-keeper $*"; }
+# Replace atomically so readers never see a partial startup result.
+status() { echo "$1" > "$state/vm.status.new" && mv -f "$state/vm.status.new" "$state/vm.status"; }
+
+# Wait in the background so the TERM trap can run; a shell replaced by `exec sleep` runs no traps.
+idle() { while :; do sleep 3600 & wait $!; done; }
+fail() { log "failed: $1"; status "failed: $1"; idle; }
+
+on_term() {   # sandbox stop: OpenShell kills the container 0-5 s after TERM (S0.1), too soon for a clean VM stop
+  log "TERM received"
+  if timeout 5 podman machine ssh "$machine" sync; then log "guest synced"; else log "guest sync failed or timed out"; fi
+  exit 0
+}
+trap on_term TERM INT
+
+bound_writeback() {   # a hard stop then loses at most ~2 s of the guest's writes (defaults: 30 s + 5 s)
+  if podman machine ssh "$machine" sudo sysctl -q -w vm.dirty_expire_centisecs=100 vm.dirty_writeback_centisecs=100
+  then log "guest writeback bounded"; else log "failed: guest writeback settings"; fi
+}
+
+boot_time() {   # the guest's kernel, initrd and userspace times; a slow first boot shows in the initrd
+  line=$(podman machine ssh "$machine" systemd-analyze time | head -1)
+  if [ -n "$line" ]; then log "$(printf '%s' "$line" | sed 's/^Startup finished in /guest booted in /')"
+  else log "guest boot time unavailable"; fi
+}
+
+kill_vm() {                                       # podman machine stop can't stop a guest that doesn't answer
+  for f in "$runtime"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
+  sleep 3
+  for f in "$runtime"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done
+}
+
+refresh_trust() {   # the proxy CA changes at every start (S7 X1); clients that read none of OpenShell's variables use these
+  ca=${ZEP_DEV_PROXY_CA_DIR:?}
+  install -D -m 0644 "$ca/ca-bundle.crt" "$trust/ca-bundle.pem" || return   # OpenShell writes 0444; cp would keep it
+  install -D -m 0644 "$ca/ca.crt" "$trust/ca.crt" || return   # the VM's trust anchor (configure_vm)
+  cacerts=$(dirname "$(readlink -f "$(command -v keytool)")")/../lib/security/cacerts
+  rm -f "$trust/truststore.p12"
+  # -srcstorepass is the JDK cacerts' own, well-known password, not ours
+  keytool -importkeystore -noprompt -srckeystore "$cacerts" -srcstorepass changeit \
+    -destkeystore "$trust/truststore.p12" -deststoretype PKCS12 -deststorepass "$store_password" >/dev/null &&
+  keytool -importcert -noprompt -alias openshell-proxy -file "$ca/ca.crt" \
+    -keystore "$trust/truststore.p12" -storepass "$store_password" >/dev/null || return
+  # Maven in a Dockerfile RUN step: containers.conf env does not reach RUN steps, its mounts do (S7 X3)
+  echo "MAVEN_OPTS=\"\$MAVEN_OPTS $java_trust\"" > "$trust/mavenrc"
+}
+
+write_credential_files() {   # rewritten at every start, so a rotated provider's placeholders apply
+  basic() { printf '%s' "$1" | base64 -w0; }
+  github=$(basic "x-access-token:${GITHUB_TOKEN:?}") && nexus=$(basic "${NEXUS_USERNAME:?}:${NEXUS_PASSWORD:?}") || return
+  mkdir -p "$HOME/.config/containers" "$HOME/.m2" || return
+  printf '{"auths": {"ghcr.io": {"auth": "%s"}}}\n' "$github" > "$HOME/.config/containers/auth.json" || return
+  # As CI's .npmrc, with Basic for Nexus: one Nexus credential serves Maven and npm. cafile: this file is also the
+  # `npm` build secret, and in a build RUN step only files carry the proxy CA (S7 X3).
+  cat > "$HOME/.npmrc" <<EOF || return
+@zepben:registry=https://nexus.z.zepben.cloud/repository/zepben-npm/
+//nexus.z.zepben.cloud/repository/zepben-npm/:_auth=$nexus
+//npm.pkg.github.com/:_authToken=$GITHUB_TOKEN
+cafile=$trust/ca-bundle.pem
+EOF
+  # As CI's, plus the mirror. The super-pom's distributionManagement reads releases.url and snapshots.url.
+  # Older releases of evolve-super-pom declare the JCenter plugin repository, read-only since 2021, whose every path now
+  # redirects to Maven Central. Outside the policy, each lookup there is a denied connect, about 2,000 per Maven
+  # phase, and each leaves OpenShell's network broker a socket it retains (outstanding/001); the mirror sends
+  # them to Central.
+  # TODO: remove the mirror when all consumers use a release containing https://github.com/zepben/ewb-super-pom/pull/85
+  # The repositories name the URL, not ${repos.url}: settings.xml resolves only system properties and environment
+  # variables, and Maven fetches a parent POM from these repositories before any profile property applies.
+  repos_url=https://nexus.z.zepben.cloud/repository/zepben-maven/
+  cat > "$HOME/.m2/settings.xml" <<EOF
+<settings>
+  <mirrors>
+    <mirror><id>jcenter-to-central</id><mirrorOf>jcenter</mirrorOf><url>https://repo.maven.apache.org/maven2/</url></mirror>
+  </mirrors>
+  <servers>
+    <server><id>zepben-maven</id><username>$NEXUS_USERNAME</username><password>$NEXUS_PASSWORD</password></server>
+  </servers>
+  <profiles>
+    <profile>
+      <id>zepben-maven</id>
+      <properties>
+        <repos.url>$repos_url</repos.url>
+        <releases.url>https://nexus.z.zepben.cloud/repository/maven-releases/</releases.url>
+        <snapshots.url>https://nexus.z.zepben.cloud/repository/maven-snapshots/</snapshots.url>
+      </properties>
+      <repositories>
+        <repository><id>zepben-maven</id><url>$repos_url</url>
+          <snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots></repository>
+      </repositories>
+      <pluginRepositories>
+        <pluginRepository><id>zepben-maven</id><url>$repos_url</url>
+          <snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots></pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+  <activeProfiles><activeProfile>zepben-maven</activeProfile></activeProfiles>
+</settings>
+EOF
+}
+
+configure_vm() {   # the VM trusts what the Sandbox trusts: its own processes, podman's pulls and ADD <url> included,
+                   # through the system trust; so do its containers, which also get the trust directory
+  conf=/etc/containers/containers.conf.d anchor=/etc/pki/ca-trust/source/anchors/openshell-proxy.crt
+  # Containers get the VM's system trust: RHEL-family clients read /etc/pki/ca-trust; Debian-family ones, Alpine and Go
+  # read /etc/ssl/certs/ca-certificates.crt, which links into it. Overlays, so a RUN step may upgrade ca-certificates:
+  # its writes are discarded, and update-ca-trust there keeps the anchor. A copy owned by the user running Podman, root
+  # in a container: the VM's root maps to no user there, so a package could not replace the files. Rebuilt before any
+  # container starts.
+  copy=/var/lib/zep-dev/trust
+  podman machine ssh "$machine" sudo sh -c "'mkdir -p $conf && cp $trust/ca.crt $anchor && update-ca-trust && \
+    rm -rf $copy && mkdir -p $copy && cp -a /etc/pki/ca-trust /etc/ssl/certs $copy/ && chown -R \$SUDO_UID:\$SUDO_GID $copy && \
+    cat > $conf/zep-dev.conf'" <<EOF || return
+[containers]
+env = [
+  "NODE_EXTRA_CA_CERTS=$trust/ca-bundle.pem",
+  "JAVA_TOOL_OPTIONS=$java_trust",
+]
+volumes = [
+  "$trust:$trust:ro",
+  "$trust/mavenrc:/root/.mavenrc:ro",
+  "$copy/ca-trust:/etc/pki/ca-trust:O",
+  "$copy/certs:/etc/ssl/certs:O",
+]
+EOF
+  # podman machine start's readiness check has already started podman.service, which keeps the containers.conf it
+  # started with (S7 X3); stopped, the next client starts it again with the drop-in.
+  podman machine ssh "$machine" systemctl --user stop podman.service
+}
+
+init_vm() {
+  # Keep absolute paths valid: those in .git files, and those recorded inside Binds. Split only on colons, not spaces.
+  set -f
+  IFS=:
+  for dir in ${ZEP_DEV_HOST_PATH_DIRS:-}; do set -- "$@" --volume "$dir:$dir"; done
+  unset IFS
+  set +f
+  # Without SSL_CERT_FILE: podman machine init copies the file it names, OpenShell's 220 KB CA bundle, into the VM's
+  # Ignition config, and the first boot reads that over QEMU fw_cfg for about 50 s. configure_vm gives the VM its trust.
+  env -u SSL_CERT_FILE podman machine init "$machine" --image "${ZEP_DEV_VM_DISK:?}" --cpus "$(nproc)" --memory "$ZEP_DEV_VM_MEMORY_MIB" \
+    --volume "$HOME/git:$HOME/git" --volume "$HOME/.config/containers:$HOME/.config/containers" "$@"
+}
+
+start_vm() {                                      # a start hung once in about nine restarts (S0.1); retry once
+  timeout 120 podman machine start "$machine" && return 0
+  log "podman machine start failed (exit $?); killing the VM and retrying"
+  kill_vm
+  timeout 120 podman machine start "$machine"
+}
+
+log "start machine=$machine memory_mib=$ZEP_DEV_VM_MEMORY_MIB cpus=$(nproc)"
+status starting
+refresh_trust || fail "copying the proxy CA"
+write_credential_files || fail "writing the credential files"
+if ! podman machine inspect "$machine" >/dev/null 2>&1; then
+  log "initialising the VM from the baked disk"
+  # Shared before cloning, so the VM sees the Sandbox repositories as they are created.
+  mkdir -p "$HOME/git" || fail "creating ~/git"
+  init_vm || fail "podman machine init"
+fi
+log "starting the VM"
+start_vm || fail "podman machine start"
+configure_vm || fail "configuring the VM's trust"
+# "$@" contains Bind and Worktree destinations with a trailing /., entered on every boot so the VM is known to reach
+# each before it is ready. Worktree destinations are lazy virtiofs submounts of ~/git: otherwise a container mounting
+# ~/git first gets permission denied.
+if [ "$#" -gt 0 ]; then
+  podman machine ssh "$machine" stat -- "$@" >/dev/null || fail "accessing Binds in the VM"
+fi
+bound_writeback
+boot_time
+log "starting Kind nodes"
+# Piping directly to xargs would hide a failed podman ps.
+nodes=$(podman ps -aq --filter label=io.x-k8s.kind.cluster) || fail "listing Kind nodes"
+if [ -n "$nodes" ]; then
+  printf '%s\n' "$nodes" | xargs podman start || fail "starting Kind nodes"
+fi
+log "ready"
+status ready
+idle

@@ -21,6 +21,7 @@ dependencies = [
 [tool.setuptools.package-data]
 zep_dev = [
     "resources/*",
+    "resources/agent_sandboxes/*",
 ]
 
 [project.optional-dependencies]

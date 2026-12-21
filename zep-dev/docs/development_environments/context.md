@@ -65,7 +65,8 @@ rejected) and `local_inputs.py` for Bindings.
   fetch Kind wrappers with a `git::ssh` source. Providers are cached under
   `${XDG_CACHE_HOME:-~/.cache}/zep-dev/terraform-plugins`; the runtime root's lock
   file lives in the operational directory, so provider versions are fixed per
-  Environment.
+  Environment. `SSL_CERT_FILE` and `SSL_CERT_DIR` are passed through when set, so a
+  TLS-intercepting proxy's CA applies.
 - A supporting service uses the Environment namespace unless it names another
   (`ExecutionTarget.namespace_for`).
 - Different names never share a cluster, namespace or files.
@@ -169,6 +170,8 @@ User-visible promises that a change must not break:
   prints no partial JSON (tests: `test_discovery.py`).
 - `environment list` prints the sorted names of live zep-dev Kind clusters. It does
   not inspect operational directories, and a listed cluster may be partial.
+- Shell completion suggests Environment names from local operational directories
+  without querying Kind (`test_completion.py`).
 - Creation succeeding means required provisioning and readiness checks completed. It
   does not mean application tests ran or passed.
 
@@ -194,6 +197,10 @@ Limits and their reasons:
   `zepben.com/publish-with-application-image: "true"` get a Local image tagged
   `local-<first 12 hex of the image ID>`, written into the package's `image.tag`,
   with one image archive saved next to each chart package.
+- Linked Git worktrees have a `.git` file pointing outside the image build context.
+  For a Local image, stage a temporary checkout with independent Git metadata
+  and the working files Git does not ignore, including local edits. Ordinary checkouts build
+  directly from the repository (`test_local_charts.py`).
 - Local image builds pass build secrets `npm`, `maven` and `nuget` from `~/.npmrc`,
   `~/.m2/settings.xml` and `~/.nuget/NuGet/NuGet.Config`, respectively, only when each
   file exists. This follows the release build convention.
@@ -263,13 +270,14 @@ creation and lives in `chart_sources.py`.
 | `images.py` | Listing cluster images and loading or exporting image archives |
 | `discovery.py`, `diagnostics.py` | Describing a live Environment (`environment describe`), failure diagnostics |
 | `cli.py` | Arguments, calling workflows, output |
-| `documents.py`, `registry_config.py` | Duplicate-safe YAML loading, registry authentication configuration |
+| `documents.py` | Duplicate-safe YAML loading |
 
 Generated payload types live with their integration. A database service's provider
 module supplies its in-cluster address as `kubernetes.ServiceAddress`.
 
 Outside the package: `ci/` (the separate CI context); `infrastructure/` (shared
-command execution, managed tools, registry discovery and GitHub integration);
+command execution, managed tools and their installation, registry discovery, credential parsing and
+GitHub integration);
 `charts/` (shared chart metadata, versioning, runtime-contract references and chart
 helpers). `commands/chart/`, `commands/runtime_contract/` and `commands/tools/`
 retain the existing command implementations. The standalone CI Secret-file

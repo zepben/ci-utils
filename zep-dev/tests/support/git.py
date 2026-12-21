@@ -38,3 +38,9 @@ def commit_all(repo: Path, message: str) -> str:
     git("add", "-A", cwd=repo)
     git("commit", "-q", "--allow-empty", "-m", message, cwd=repo)
     return git("rev-parse", "HEAD", cwd=repo)
+
+
+def refs(repository: Path) -> dict[str, str]:
+    """Every ref and its object, for before-and-after comparisons."""
+    lines = git("for-each-ref", "--format=%(refname) %(objectname)", cwd=repository)
+    return dict(line.split(" ") for line in lines.splitlines())

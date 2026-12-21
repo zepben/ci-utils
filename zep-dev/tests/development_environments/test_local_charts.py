@@ -351,3 +351,49 @@ def test_local_chart_package_names_the_image_built_from_its_checkout(
     values = checkout / "helm/charts/ewb/values.yaml"
     assert values.read_text() == "image:\n  tag: original\n"
     resolver.check(ref)
+
+
+def test_linked_worktree_build_context_is_self_contained_and_preserves_local_edits(
+    checkout: Path,
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "linked"
+    git("worktree", "add", "-q", "-b", "work", str(tree), cwd=checkout)
+    head = commit_all(tree, "Worktree commit")
+    chart = Path("helm/charts/ewb")
+    (tree / chart / "Chart.yaml").unlink()
+    (tree / chart / "values.yaml").write_text("dirty")
+    (tree / "new").write_text("untracked")
+    (tree / "link").symlink_to("new")
+    (tree / ".gitignore").write_text("secrets.env\ncache/\n")
+    (tree / "secrets.env").write_text("token")
+    (tree / "cache").mkdir()
+    (tree / "cache/unreadable").write_text("other user")
+    (tree / "cache/unreadable").chmod(0)
+    with local_charts.image_build_context(tree) as context:
+        assert not (context / "secrets.env").exists()
+        assert not (context / "cache").exists()
+        assert (context / ".git").is_dir()
+        assert git("rev-parse", "HEAD", cwd=context) == head
+        assert git("describe", "--tags", cwd=context).startswith("v1.2.3-")
+        assert not (context / chart / "Chart.yaml").exists()
+        assert (context / chart / "values.yaml").read_text() == "dirty"
+        assert (context / "link").is_symlink()
+        assert (context / "link").read_text() == "untracked"
+        assert git("diff", "--cached", "--name-only", cwd=context) == ""
+        assert git("diff", "--name-status", cwd=context).splitlines() == [
+            f"D\t{chart}/Chart.yaml",
+            f"M\t{chart}/values.yaml",
+        ]
+    assert not context.exists()
+    assert (tree / ".git").is_file()
+
+
+def test_clean_linked_worktree_build_context_is_clean_to_git(
+    checkout: Path,
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "linked"
+    git("worktree", "add", "-q", "-b", "work", str(tree), cwd=checkout)
+    with local_charts.image_build_context(tree) as context:
+        assert git("status", "--porcelain", cwd=context) == ""

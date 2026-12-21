@@ -1,0 +1,38 @@
+# The OpenShell provider profile for the LiteLLM gateway. The provider holds an offline Keycloak
+# session; OpenShell refreshes the access token and puts it in place of the Sandbox's placeholder
+# NEARA_HARNESS_API_KEY. The Developer selects the Agents in /opt/agents/bin. The directory is
+# mounted read-only so the Sandbox cannot add or replace executables there.
+id: neara-litellm
+display_name: Neara LiteLLM gateway
+description: Keycloak bearer for the LiteLLM gateway, refreshed by the OpenShell gateway from an offline session
+category: inference
+inference_capable: true
+credentials:
+  - name: gateway_access_token
+    description: Keycloak access token the LiteLLM gateway verifies
+    env_vars: [NEARA_HARNESS_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: oauth2_refresh_token
+      token_url: https://idp.neara.dev/realms/neara/protocol/openid-connect/token
+      refresh_before: "300s"
+      max_lifetime: "1800s"
+      material:
+        - name: client_id
+          description: Keycloak client ID
+          required: true
+          secret: false
+        - name: refresh_token
+          description: Offline refresh token from harness login --offline --export
+          required: true
+          secret: true
+endpoints:
+  - host: litellm.int.neara.dev
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /opt/agents/bin/*

@@ -18,6 +18,28 @@ from zep_dev.development_environments.lifecycle import (
     list_environments,
     require_environment,
 )
+from zep_dev.development_environments.target import (
+    environment_name,
+    environments_directory,
+    state_home,
+)
+from zep_dev.infrastructure.completion import matching_directories
+
+
+def _complete_environment_name(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[str]:
+    try:
+        directory = environments_directory(state_home())
+    except (RuntimeError, ValueError):
+        return []
+    return matching_directories(directory, incomplete, environment_name)
+
+
+environment_argument = click.argument("name", shell_complete=_complete_environment_name)
+environment_option = click.option(
+    "--environment", "name", required=True, shell_complete=_complete_environment_name
+)
 
 
 @click.group(help="Create and manage named development Environments")
@@ -57,19 +79,19 @@ def list_environments_command() -> None:
 
 
 @environment.command("destroy")
-@click.argument("name")
+@environment_argument
 def destroy(name: str) -> None:
     destroy_environment(name)
 
 
 @environment.command("kubeconfig")
-@click.argument("name")
+@environment_argument
 def kubeconfig(name: str) -> None:
     click.echo(str(environment_kubeconfig(name)))
 
 
 @environment.command("describe")
-@click.argument("name")
+@environment_argument
 def describe(name: str) -> None:
     description = discovery.describe_environment(require_environment(name))
     click.echo(json.dumps(description, indent=2))
@@ -100,7 +122,7 @@ def images_group() -> None:
 
 
 @images_group.command("list")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option(
     "--include", "includes", multiple=True, help="Image reference glob; repeatable"
 )
@@ -110,7 +132,7 @@ def list_images(name: str, includes: tuple[str, ...]) -> None:
 
 
 @images_group.command("dump")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option(
     "--output", required=True, type=click.Path(dir_okay=False, path_type=Path)
 )
@@ -122,7 +144,7 @@ def dump_images(name: str, output: Path, includes: tuple[str, ...]) -> None:
 
 
 @images_group.command("load")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option(
     "--archive", required=True, type=click.Path(dir_okay=False, path_type=Path)
 )
@@ -136,7 +158,7 @@ def secrets_group() -> None:
 
 
 @secrets_group.command("create")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option("--namespace", required=True)
 @click.option(
     "--ci-secrets-file", type=click.Path(exists=True, dir_okay=False, path_type=Path)
@@ -156,7 +178,7 @@ def terraform_group() -> None:
 
 
 @terraform_group.command("apply")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option("--root", required=True, type=click.Path(path_type=Path))
 @click.option("--namespace", required=True)
 def terraform_apply(name: str, root: Path, namespace: str) -> None:
@@ -164,7 +186,7 @@ def terraform_apply(name: str, root: Path, namespace: str) -> None:
 
 
 @terraform_group.command("destroy")
-@click.option("--environment", "name", required=True)
+@environment_option
 @click.option("--root", required=True, type=click.Path(path_type=Path))
 @click.option("--namespace", required=True)
 def terraform_destroy(name: str, root: Path, namespace: str) -> None:

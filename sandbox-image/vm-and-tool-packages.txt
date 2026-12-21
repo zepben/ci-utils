@@ -1,0 +1,9 @@
+podman-machine
+qemu-system-x86-core
+qemu-img
+virtiofsd
+gvisor-tap-vsock
+git-core
+findutils
+procps-ng
+uv

@@ -1,0 +1,48 @@
+# The Sandbox image supplies the toolchain and VM. zep-dev supplies the VM keeper, settings,
+# Git credential helper and optional read-only Agent snapshots at creation. Built by build.sh.
+FROM fedora:44
+
+# Toolchain, without desktop tools a Sandbox cannot use (wl-copy, openssh-server).
+RUN rpm --import https://yum.corretto.aws/corretto.key \
+ && curl -fsSL -o /etc/yum.repos.d/corretto.repo https://yum.corretto.aws/corretto.repo
+COPY dev-packages.txt vm-and-tool-packages.txt /tmp/
+RUN dnf install -y $(cat /tmp/dev-packages.txt /tmp/vm-and-tool-packages.txt) && dnf clean all
+
+ARG ACTIONLINT_VERSION=1.7.12
+ARG ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+RUN cd /tmp \
+ && curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+ && echo "${ACTIONLINT_SHA256}  actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" | sha256sum -c - \
+ && tar -xzf "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint \
+ && install -m 555 actionlint /usr/local/bin/actionlint \
+ && rm -f actionlint "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+
+# The VM: the qemu x86_64 disk of quay.io/podman/machine-os:5.8, matching Fedora 44's Podman 5.8.
+# Move it only with Podman's minor version: `skopeo inspect --raw` the machine-os:<minor> manifest
+# and take the qemu x86_64 layer digest.
+ARG VM_DISK_DIGEST=sha256:2d7360ccc2532d58c8647f9d9e32b3da331d77cd1f9d9346633acd421089f885
+ADD --checksum=${VM_DISK_DIGEST} --chmod=0644 https://quay.io/v2/podman/machine-os/blobs/${VM_DISK_DIGEST} \
+    /usr/share/zep-dev/podman-machine.x86_64.qemu.qcow2.zst
+# OpenShell's seccomp filter blocks memfd_create; this wrapper backs guest RAM with a tmpfs file.
+COPY --chmod=0755 qemu-system-x86_64 /usr/local/libexec/podman/qemu-system-x86_64
+
+# The Sandbox user. uid 1000 matches the OpenShell gateway's userns keep-id:uid=1000, which maps
+# every Developer's own uid to it.
+RUN useradd -u 1000 -m -s /bin/bash dev \
+ && mkdir -p /run/user/1000 /home/dev/.config/containers /opt/agents/bin \
+ && chown dev: /run/user/1000 /home/dev/.config /home/dev/.config/containers
+
+# Keep the mount point under a root-owned parent. System tools take precedence over Agent names.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/opt/agents/bin \
+    XDG_RUNTIME_DIR=/run/user/1000 \
+    ZEP_DEV_VM_DISK=/usr/share/zep-dev/podman-machine.x86_64.qemu.qcow2.zst
+# The contract with zep-dev, which refuses an image without it: the user, a user-owned ~/git,
+# the paths and ENV above, the VM packages, and a JDK's keytool (the VM keeper builds a trust
+# store at every start).
+# Change the number with zep-dev's SANDBOX_IMAGE_CONTRACT.
+LABEL com.zepben.zep-dev.sandbox-image=3
+USER 1000
+WORKDIR /home/dev
+# Otherwise Podman creates the parent of Bind mounts as root, preventing sibling Clones.
+RUN mkdir /home/dev/git
+ENTRYPOINT []

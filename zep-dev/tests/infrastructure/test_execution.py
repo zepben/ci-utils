@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -19,6 +20,22 @@ def test_execute_forwards_input_environment_and_captured_streams() -> None:
         timeout=10,
     )
     assert result == execution.CommandResult(0, "selected\npayload\n", "diagnostic\n")
+
+
+def test_execute_sends_uncaptured_child_stdout_to_stderr(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    result = execution.execute(
+        sys.executable,
+        "-c",
+        "print('STEP 1/2: FROM scratch')",
+        skip_resolve=True,
+        timeout=10,
+    )
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert captured.err == "STEP 1/2: FROM scratch\n"
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("check", [False, True], ids=["return-result", "raise-failure"])
@@ -63,3 +80,28 @@ def test_execute_resolves_the_managed_tool_before_starting_a_process(
     execution.execute("kind", "get", "clusters")
 
     assert calls == [("resolve", "kind"), ("run", "kind")]
+
+
+def test_stream_yields_each_line_as_written_and_closing_it_stops_the_command() -> None:
+    lines = execution.stream(
+        sys.executable,
+        "-c",
+        "import time; print('first', flush=True); time.sleep(60)",
+        skip_resolve=True,
+    )
+    assert next(lines) == "first"
+
+    started = time.monotonic()
+    lines.close()
+    assert time.monotonic() - started < 10
+
+
+def test_stream_raises_the_failure_code_after_the_last_line() -> None:
+    args = (sys.executable, "-c", "import sys; print('output'); sys.exit(3)")
+    lines = execution.stream(*args, skip_resolve=True)
+
+    assert next(lines) == "output"
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        next(lines)
+    assert failure.value.returncode == 3
+    assert failure.value.cmd == list(args)

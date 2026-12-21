@@ -187,6 +187,10 @@ def terraform_environment(target: ExecutionTarget) -> Generator[dict[str, str]]:
         # Kind wrappers are fetched from GitHub over SSH, which needs the user's agent.
         if agent := os.environ.get("SSH_AUTH_SOCK"):
             env["SSH_AUTH_SOCK"] = agent
+        # A TLS-intercepting proxy's CA, such as an Agent Sandbox's: without it Terraform cannot fetch providers.
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+            if value := os.environ.get(name):
+                env[name] = value
         yield env
 
 

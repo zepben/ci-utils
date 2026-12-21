@@ -1,0 +1,14 @@
+#!/bin/sh
+# OpenShell's seccomp filter blocks memfd_create unconditionally, so QEMU cannot register memory-backend-memfd,
+# which podman machine requests for guest RAM. Back guest RAM with a file on tmpfs instead; share=on keeps it
+# shareable with virtiofsd (vhost-user). Podman finds this first in /usr/local/libexec/podman.
+mem_dir=${ZEP_DEV_VM_MEMORY_DIR:?}
+n=$#
+for a in "$@"; do
+  case $a in
+    memory-backend-memfd,*) a="memory-backend-file,mem-path=$mem_dir,${a#memory-backend-memfd,}" ;;
+  esac
+  set -- "$@" "$a"
+done
+shift "$n"
+exec /usr/bin/qemu-system-x86_64 "$@"

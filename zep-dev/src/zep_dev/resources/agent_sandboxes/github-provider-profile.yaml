@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Adapted from OpenShell v0.1.12's example providers/github.yaml, with `binaries` widened from
+# gh and git to every program: rules for a program also match its ancestors, so they are no
+# boundary inside a Sandbox (spike finding E2), and the Base image's paths are the Developer's.
+# zep-dev adds the id when it imports this file: zep-dev-github-<hash of this file>, so a
+# changed profile gets a new name. ghcr.io and npm.pkg.github.com are added: CI uses its
+# GitHub token for both too.
+#
+# Credential scope:  GITHUB_TOKEN or GH_TOKEN, sent as a bearer authorization
+#                    header (or as Basic x-access-token:<token>) to the endpoints
+#                    below and nowhere else.
+# Endpoint access:   api.github.com REST and GraphQL read-only; github.com
+#                    clone/fetch only. Push (git-receive-pack) stays denied.
+#                    ghcr.io and npm.pkg.github.com read-only: pulls, no pushes.
+
+display_name: GitHub
+description: GitHub API and Git operations
+category: source_control
+credentials:
+  - name: api_token
+    description: GitHub token
+    env_vars: [GITHUB_TOKEN, GH_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_token]
+endpoints:
+  # api.github.com is the REST API surface. Defaults to read-only —
+  # writes require an explicit policy proposal so the agentic loop +
+  # prover can audit each capability change.
+  - host: api.github.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+  - host: api.github.com
+    port: 443
+    path: /graphql
+    protocol: graphql
+    access: read-only
+    enforcement: enforce
+  # github.com is the git transport (clone / fetch by default). Git smart
+  # HTTP needs POST to */git-upload-pack for clone/fetch, which the
+  # read-only preset (GET/HEAD/OPTIONS) blocks. Spell the rules out so
+  # clone/fetch works while push (git-receive-pack) stays denied — enabling
+  # push requires an explicit policy proposal.
+  - host: github.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: GET, path: "**" }
+      - allow: { method: HEAD, path: "**" }
+      - allow: { method: OPTIONS, path: "**" }
+      - allow: { method: POST, path: "/**/git-upload-pack" }
+  # GHCR: registry pulls are GET and HEAD; blobs come from
+  # pkg-containers.githubusercontent.com, which the Sandbox policy allows. containerd (the
+  # Kind nodes) asks for its token with POST /token when it has credentials; GHCR answers
+  # 405 and containerd retries with GET /token, whose Authorization header carries the
+  # credential. A 403 here would end the pull instead. Uploads and manifest PUTs stay denied.
+  - host: ghcr.io
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: GET, path: "**" }
+      - allow: { method: HEAD, path: "**" }
+      - allow: { method: OPTIONS, path: "**" }
+      - allow: { method: POST, path: "/token" }
+  - host: npm.pkg.github.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+binaries: ["/**"]

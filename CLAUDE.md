@@ -1,7 +1,8 @@
 # ci-utils
 
 This repository holds `zep-dev` (local Kubernetes Environments, chart utilities
-and repository CI operations) and `pipelines/` (pipeline images and scripts).
+and repository CI operations), `pipelines/` (pipeline images and scripts) and
+`sandbox-image/` (the image `zep-dev sandbox` runs, built by its `build.sh`).
 Everything below is about `zep-dev/`.
 
 ## Domain model
@@ -17,11 +18,12 @@ behaviour or naming things:
 | --- | --- | --- | --- |
 | Development Environments | [development_environments/](zep-dev/src/zep_dev/development_environments/) | [Bounded context](zep-dev/docs/development_environments/context.md) | [Ubiquitous language](zep-dev/docs/development_environments/language.md) |
 | CI | [ci/](zep-dev/src/zep_dev/ci/) | [Bounded context](zep-dev/docs/ci/context.md) | [Ubiquitous language](zep-dev/docs/ci/language.md) |
+| Agent Sandboxes | [agent_sandboxes/](zep-dev/src/zep_dev/agent_sandboxes/) | [Bounded context](zep-dev/docs/agent_sandboxes/context.md) | [Ubiquitous language](zep-dev/docs/agent_sandboxes/language.md) |
 
-- Neither context imports the other. Shared infrastructure does not import either.
+- No context imports another. Shared infrastructure does not import any.
   The root CLI imports their CLI modules to register commands. These boundaries
   are enforced by [test_architecture.py](zep-dev/tests/test_architecture.py).
-- Chart commands and tool installation remain outside both contexts. Preserve
+- Chart commands and tool installation remain outside every context. Preserve
   their shared chart-artifact and tool contracts.
 - Shared support is not another bounded context.
   [charts/](zep-dev/src/zep_dev/charts/) holds shared chart schemas and helpers;

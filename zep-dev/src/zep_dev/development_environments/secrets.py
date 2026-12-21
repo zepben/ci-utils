@@ -1,6 +1,5 @@
 """Environment-targeted Kubernetes Secret creation."""
 
-import base64
 import os
 from pathlib import Path
 
@@ -13,16 +12,18 @@ from zep_dev.development_environments.kubernetes import (
     kubectl,
     resource_exists,
 )
-from zep_dev.development_environments.registry_config import (
-    RegistryConfig,
-    RegistryCredential,
-)
 from zep_dev.development_environments.services import OciRepository
 from zep_dev.development_environments.target import (
     ExecutionTarget,
     kubernetes_name,
 )
 from zep_dev.errors import ZepDevError
+from zep_dev.infrastructure.registry import (
+    RegistryConfig,
+    container_auth_paths,
+    find_registry_entry,
+    resolve_registry_login,
+)
 
 
 class CiSecret(BaseModel):
@@ -44,10 +45,7 @@ class CiSecrets(BaseModel):
 
 
 IMAGE_SECRET_NAME = "github-registry"
-IMAGE_SECRET_PATHS = (
-    Path("~/.config/containers/auth.json").expanduser(),
-    Path("~/.docker/config.json").expanduser(),
-)
+IMAGE_SECRET_PATHS = container_auth_paths()
 
 
 def create_env_file_secret(
@@ -113,31 +111,14 @@ def registry_config_path() -> Path:
     )
 
 
-def registry_credential(registry: str) -> tuple[Path, RegistryCredential]:
-    for path in IMAGE_SECRET_PATHS:
-        if path.is_file():
-            entry = RegistryConfig.read(path).auths.get(registry)
-            if entry is not None:
-                return path, entry
-    raise ZepDevError(
-        f"credential for {registry} was not found in local container auth"
-    )
-
-
 def resolve_registry_credential(registry: str) -> tuple[str, str]:
-    path, entry = registry_credential(registry)
-    if entry.auth is None:
-        raise ValueError(f"credential for {registry} in {path} has no auth value")
-    decoded = base64.b64decode(entry.auth, validate=True).decode("utf-8")
-    username, password = decoded.split(":", 1)
-    if not username or not password:
-        raise ValueError(f"credential for {registry} in {path} is incomplete")
-    return username, password
+    login = resolve_registry_login(registry, IMAGE_SECRET_PATHS)
+    return login.username, login.password.get_secret_value()
 
 
 def create_image_pull_secret(target: ExecutionTarget, namespace: str) -> None:
     namespace = kubernetes_name(namespace)
-    auth, _ = registry_credential(GHCR_REGISTRY)
+    auth, _ = find_registry_entry(GHCR_REGISTRY, IMAGE_SECRET_PATHS)
     if not resource_exists(target, "secret", IMAGE_SECRET_NAME, namespace=namespace):
         kubectl(
             target,

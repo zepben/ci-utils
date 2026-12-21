@@ -98,7 +98,8 @@ To share a whole directory of repositories and a separate scratch directory:
 zep-dev sandbox create dev-sandbox --bind ~/git --bind ~/worktmp
 ```
 
-Bind the parent or its children, not both. A Bind follows symlinks to the
+A parent Bind covers all its children, regardless of argument order. Repeated
+paths and symlink aliases share one mount. A Bind follows symlinks to the
 requested directory and keeps its absolute Host path in the Sandbox and VM.
 It never expands a subdirectory to the repository root. Paths cannot contain
 `:`. Podman relabels the directory for shared SELinux access.

@@ -784,7 +784,7 @@ def test_shell_preserves_the_current_directory_inside_each_bind(
     projects = host_repository.parent
     worktmp = tmp_path / "worktmp"
     worktmp.mkdir()
-    create(binds=(projects, worktmp))
+    create(binds=(host_repository, projects, worktmp))
     assert fake_openshell.created[HCS].binds == (Bind(projects), Bind(worktmp))
 
     experiment = worktmp / "experiment"

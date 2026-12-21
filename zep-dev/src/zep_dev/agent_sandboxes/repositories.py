@@ -330,6 +330,16 @@ def _validate_mount_overlaps(
         protected.append(root)
 
 
+def _resolve_binds(paths: Sequence[Path]) -> tuple[Bind, ...]:
+    """Validate every path before dropping duplicate and nested Binds."""
+    by_source = {bind.source: bind for bind in map(resolve_bind, paths)}
+    return tuple(
+        bind
+        for source, bind in by_source.items()
+        if not any(parent in by_source for parent in source.parents)
+    )
+
+
 def resolve_selection(
     paths: SandboxHostPaths,
     clone_paths: Sequence[Path],
@@ -337,7 +347,7 @@ def resolve_selection(
     worktrees: Sequence[Worktree] = (),
 ) -> tuple[tuple[HostRepository, ...], tuple[Bind, ...]]:
     clones = tuple(resolve(path) for path in clone_paths)
-    binds = tuple(resolve_bind(path) for path in bind_paths)
+    binds = _resolve_binds(bind_paths)
     _validate_selection(_selection(clones, binds, worktrees), paths)
     return clones, binds
 

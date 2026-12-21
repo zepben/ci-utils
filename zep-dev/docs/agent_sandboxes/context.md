@@ -68,7 +68,7 @@ Treat everything running inside the Sandbox, including the VM, as untrusted by t
   and accidental replacement, not a malicious writer with the same access.
 - For Clones, transfer commits over Git's SSH transport. Use the Host's records
   to determine where to fetch branches, never paths supplied by the Agent.
-  Reject writable Host paths that overlap each other, zep-dev state, the
+- Reject writable Host paths that overlap each other, zep-dev state, the
   operational directory or a selected Clone's Git common directory.
 - Run builds and Kind clusters using the VM's Podman, never the Host's Podman socket.
 - VM traffic leaves through the OpenShell sandbox, so the Sandbox policy applies
@@ -223,6 +223,8 @@ Tests: `test_repositories.py`, `test_lifecycle.py`, `test_cli.py`.
   resolved Git common directory identifies the repository across worktrees.
 - A Bind shares exactly the resolved directory, defaulting to the current
   directory. It neither discovers repositories nor inspects Git configuration.
+  Validate every requested path, then collapse duplicate and nested Binds
+  before checking for overlaps. Keep the remaining Binds in request order.
   Binds and Worktree common directories keep their absolute Host paths in both
   the Sandbox and VM. These paths cannot contain the `:` used to separate them.
 - Clones and Worktrees share the `~/git/<name>` namespace. Derive the name

@@ -472,15 +472,39 @@ def test_bind_cannot_expose_clone_git_metadata(
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["outer-first", "inner-first"])
-def test_overlapping_binds_are_refused_in_either_order(
+def test_parent_bind_covers_nested_binds_in_either_order(
     tmp_path: Path, operational_paths: SandboxHostPaths, reverse: bool
 ) -> None:
     outer = tmp_path / "outer"
     inner = outer / "inner"
     inner.mkdir(parents=True)
     binds = (inner, outer) if reverse else (outer, inner)
-    with pytest.raises(ZepDevError, match="overlaps"):
-        repositories.resolve_selection(operational_paths, (), binds)
+    _, selected = repositories.resolve_selection(operational_paths, (), binds)
+    assert selected == (Bind(outer),)
+
+
+def test_repeated_binds_and_symlink_aliases_share_one_mount(
+    tmp_path: Path, operational_paths: SandboxHostPaths
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(source)
+    _, selected = repositories.resolve_selection(
+        operational_paths, (), (source, alias, source)
+    )
+    assert selected == (Bind(source),)
+
+
+def test_parent_bind_does_not_hide_an_invalid_child(
+    tmp_path: Path, operational_paths: SandboxHostPaths
+) -> None:
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    with pytest.raises(ZepDevError, match="Cannot bind"):
+        repositories.resolve_selection(
+            operational_paths, (), (outer, outer / "missing")
+        )
 
 
 @pytest.mark.parametrize(

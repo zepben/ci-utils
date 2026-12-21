@@ -141,14 +141,14 @@ def create_command(
 
 @sandbox.command("list", help="Print the names of all Sandboxes")
 def list_command() -> None:
-    for name in lifecycle.list_sandboxes():
+    for name in lifecycle.list_sandboxes(_progress):
         click.echo(name)
 
 
 @sandbox.command("describe", help="Show a Sandbox's spec, VM and Kind nodes")
 @existing_sandbox_argument
 def describe_command(name: SandboxName) -> None:
-    click.echo(lifecycle.describe(name))
+    click.echo(lifecycle.describe(name, _progress))
 
 
 @sandbox.command(
@@ -158,13 +158,13 @@ def describe_command(name: SandboxName) -> None:
 )
 @existing_sandbox_argument
 def shell_command(name: SandboxName) -> None:
-    lifecycle.shell(name)
+    lifecycle.shell(name, _progress)
 
 
 @sandbox.command("ssh-config", help="Print an SSH Host block for a Sandbox")
 @existing_sandbox_argument
 def ssh_config_command(name: SandboxName) -> None:
-    click.echo(lifecycle.ssh_config(name), nl=False)
+    click.echo(lifecycle.ssh_config(name, _progress), nl=False)
 
 
 @sandbox.command(
@@ -174,7 +174,7 @@ def ssh_config_command(name: SandboxName) -> None:
 @existing_sandbox_argument
 @click.option("--follow", is_flag=True, help="Keep showing denials as they happen")
 def denials_command(name: SandboxName, follow: bool) -> None:
-    for line in lifecycle.denials(name, follow=follow):
+    for line in lifecycle.denials(name, follow=follow, progress=_progress):
         click.echo(line)
 
 

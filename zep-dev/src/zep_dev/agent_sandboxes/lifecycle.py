@@ -4,7 +4,7 @@ import os
 import shlex
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, assert_never
@@ -21,6 +21,7 @@ from zep_dev.agent_sandboxes import (
 from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.mounts import select_mounts
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
+from zep_dev.agent_sandboxes.openshell_gateway import Progress
 from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS, NewProvider
 from zep_dev.agent_sandboxes.repositories import HostRepository
 from zep_dev.agent_sandboxes.spec import (
@@ -50,8 +51,6 @@ RESERVED_PREFIX = "zep-dev-"
 # Replaced by tests: shell replaces the zep-dev process with OpenShell's.
 replace_process = os.execv
 
-type Progress = Callable[[str], None]
-
 
 @dataclass(frozen=True)
 class CreationPlan:
@@ -71,9 +70,9 @@ class CreationPlan:
         return tuple(item.worktree for item in self.worktree_plans)
 
 
-def list_sandboxes() -> list[str]:
+def list_sandboxes(progress: Progress) -> list[str]:
     """Every OpenShell sandbox on zep-dev's OpenShell gateway is a Sandbox."""
-    gateway = openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running(progress)
     return sorted(sandbox.name for sandbox in openshell.list_sandboxes(gateway))
 
 
@@ -90,7 +89,7 @@ def create(
     progress: Progress,
 ) -> None:
     """Create Worktrees before mounting them; provision Clones once the VM is ready."""
-    gateway = openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running(progress)
     plan = preflight(
         gateway,
         name,
@@ -297,8 +296,8 @@ def _fetch_before_destruction(
         repositories.fetch_branches(paths, name, common_dir)
 
 
-def describe(name: SandboxName) -> str:
-    gateway = openshell_gateway.ensure_running()
+def describe(name: SandboxName, progress: Progress) -> str:
+    gateway = openshell_gateway.ensure_running(progress)
     sandbox = _require(gateway, name)
     paths = _paths(name)
     selected = repositories.recorded(paths) if paths.repositories.is_file() else None
@@ -372,8 +371,8 @@ def _vm_text(status: VmStartupStatus) -> str:
             assert_never(unreachable)
 
 
-def shell(name: SandboxName) -> NoReturn:
-    gateway = openshell_gateway.ensure_running()
+def shell(name: SandboxName, progress: Progress) -> NoReturn:
+    gateway = openshell_gateway.ensure_running(progress)
     _require_ready(gateway, name)
     _shell(gateway, name)
 
@@ -404,21 +403,21 @@ def _shell_directory(paths: SandboxHostPaths, cwd: Path) -> SandboxPath:
     return SANDBOX_HOME
 
 
-def ssh_config(name: SandboxName) -> str:
-    gateway = openshell_gateway.ensure_running()
+def ssh_config(name: SandboxName, progress: Progress) -> str:
+    gateway = openshell_gateway.ensure_running(progress)
     _require(gateway, name)
     return _write_ssh_config(gateway, _paths(name), name)
 
 
-def denials(name: SandboxName, *, follow: bool) -> Iterator[str]:
-    gateway = openshell_gateway.ensure_running()
+def denials(name: SandboxName, *, follow: bool, progress: Progress) -> Iterator[str]:
+    gateway = openshell_gateway.ensure_running(progress)
     _require(gateway, name)
     return openshell.denials(gateway, name, follow=follow)
 
 
 def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:
     """Check all owned work before fetching or deleting. Never remove a mounted Worktree."""
-    gateway = openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running(progress)
     sandbox = openshell.find_sandbox(gateway, name)
     paths = _paths(name)
     selection = repositories.recorded(paths) if paths.repositories.is_file() else None

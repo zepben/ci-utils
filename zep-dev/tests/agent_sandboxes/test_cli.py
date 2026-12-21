@@ -121,3 +121,24 @@ def test_ssh_config_prints_only_the_host_block(fake_openshell: FakeOpenShell) ->
     result = CliRunner().invoke(sandbox, ["ssh-config", "hcs"])
 
     assert result.output == "Host openshell-hcs.default\n    User sandbox\n"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "stdout"),
+    [
+        (["list"], "hcs\n"),
+        (["ssh-config", "hcs"], "Host openshell-hcs.default\n    User sandbox\n"),
+    ],
+    ids=["list", "ssh-config"],
+)
+def test_gateway_startup_is_reported_on_stderr_so_stdout_stays_parseable(
+    fake_openshell: FakeOpenShell, arguments: list[str], stdout: str
+) -> None:
+    fake_openshell.sandboxes["hcs"] = OpenShellSandbox(name="hcs", phase="Ready")
+    fake_openshell.gateway_messages = ("Starting the OpenShell gateway zep-dev",)
+
+    result = CliRunner().invoke(sandbox, arguments)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == stdout
+    assert result.stderr == "Starting the OpenShell gateway zep-dev\n"

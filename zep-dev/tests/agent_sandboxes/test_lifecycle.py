@@ -19,6 +19,7 @@ from zep_dev.agent_sandboxes.openshell import (
     SandboxReport,
     wait_for_vm_startup,
 )
+from zep_dev.agent_sandboxes.openshell_gateway import Progress
 from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.agent_sandboxes.spec import (
     Bind,
@@ -51,7 +52,7 @@ def create(
     mounts: tuple[str, ...] = (),
     name: SandboxName = HCS,
     enter: bool = False,
-    progress: lifecycle.Progress = ignore,
+    progress: Progress = ignore,
 ) -> None:
     lifecycle.create(
         name,
@@ -280,7 +281,7 @@ def test_describe_shows_the_spec_the_vm_and_kind_nodes(
         kind_nodes=["zep-dev-hcs-control-plane Up 2 hours"],
     )
 
-    assert lifecycle.describe(HCS).splitlines() == [
+    assert lifecycle.describe(HCS, ignore).splitlines() == [
         "Sandbox:    hcs",
         "Phase:      Ready",
         "Selected:   -",
@@ -298,7 +299,7 @@ def test_describe_of_a_stopped_sandbox_does_not_run_anything_in_it(
     create()
     fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
 
-    assert lifecycle.describe(HCS).splitlines() == [
+    assert lifecycle.describe(HCS, ignore).splitlines() == [
         "Sandbox:    hcs",
         "Phase:      Stopped",
         "Selected:   -",
@@ -309,9 +310,9 @@ def test_describe_of_a_stopped_sandbox_does_not_run_anything_in_it(
 @pytest.mark.parametrize(
     "command",
     [
-        lifecycle.describe,
+        lambda name: lifecycle.describe(name, ignore),
         lambda name: lifecycle.destroy(name, discard=False, progress=ignore),
-        lambda name: lifecycle.denials(name, follow=False),
+        lambda name: lifecycle.denials(name, follow=False, progress=ignore),
     ],
     ids=["describe", "destroy", "denials"],
 )
@@ -595,7 +596,7 @@ def test_destroy_requires_explicit_discard_when_the_selection_is_unknown(
     fake_openshell.report_output = SandboxReport(
         fake_openshell.created[SANDBOX].spec.environment(), VmReady(), []
     )
-    assert "unknown (missing repositories file)" in lifecycle.describe(SANDBOX)
+    assert "unknown (missing repositories file)" in lifecycle.describe(SANDBOX, ignore)
     with pytest.raises(ZepDevError, match="Cannot read recorded repositories"):
         lifecycle.destroy(SANDBOX, discard=False, progress=ignore)
     assert SANDBOX in fake_openshell.sandboxes
@@ -650,7 +651,7 @@ def test_shell_explains_how_to_start_a_stopped_sandbox(
         ZepDevError,
         match=f"is Stopped, not Ready; .* -g zep-dev --workspace default sandbox start {SANDBOX}$",
     ):
-        lifecycle.shell(SANDBOX)
+        lifecycle.shell(SANDBOX, ignore)
 
 
 def test_describe_shows_both_repository_paths_for_each_selected_repository(
@@ -658,7 +659,7 @@ def test_describe_shows_both_repository_paths_for_each_selected_repository(
 ) -> None:
     fake_openshell.sandboxes[SANDBOX] = OpenShellSandbox(name=SANDBOX, phase="Stopped")
 
-    assert lifecycle.describe(SANDBOX).splitlines()[2] == (
+    assert lifecycle.describe(SANDBOX, ignore).splitlines()[2] == (
         "Selected:   clone /home/dev/git/hosting-capacity-service"
         f" from {(cloned / '.git').resolve()}"
     )
@@ -682,7 +683,7 @@ def test_shell_starts_in_the_selected_sandbox_repository_or_home(
     monkeypatch.chdir(cloned / "src" if inside else tmp_path)
 
     with pytest.raises(SystemExit):
-        lifecycle.shell(SANDBOX)
+        lifecycle.shell(SANDBOX, ignore)
 
     [arguments] = replaced
     assert arguments[:3] == ["/fake/openshell/bin/openshell", "-g", "zep-dev"]
@@ -721,12 +722,12 @@ def test_unavailable_podman_is_not_a_ready_vm_with_no_nodes(
     create()
     env = fake_openshell.created[HCS].spec.environment()
     fake_openshell.report_output = SandboxReport(env, VmReady(), None)
-    assert lifecycle.describe(HCS).splitlines()[-2:] == [
+    assert lifecycle.describe(HCS, ignore).splitlines()[-2:] == [
         "VM:         Podman unavailable",
         "Kind nodes: unknown",
     ]
     fake_openshell.report_output = SandboxReport(env, VmReady(), [])
-    assert lifecycle.describe(HCS).splitlines()[-2:] == [
+    assert lifecycle.describe(HCS, ignore).splitlines()[-2:] == [
         "VM:         ready",
         "Kind nodes: -",
     ]
@@ -745,7 +746,7 @@ def test_bind_only_needs_no_clone_or_fetch_even_when_stopped(
     fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
     assert (
         f"bind /home/dev/git/{host_repository.name} from {host_repository}"
-        in lifecycle.describe(HCS)
+        in lifecycle.describe(HCS, ignore)
     )
     lifecycle.destroy(HCS, discard=False, progress=ignore)
     assert "ssh-config" not in fake_openshell.operations()
@@ -786,7 +787,7 @@ def test_shell_uses_only_the_bound_working_tree_not_its_other_worktrees(
     for directory in (src, other):
         monkeypatch.chdir(directory)
         with pytest.raises(SystemExit):
-            lifecycle.shell(HCS)
+            lifecycle.shell(HCS, ignore)
     assert [args[-1] for args in replaced] == [
         f"/home/dev/git/{host_repository.name}",
         "/home/dev",
@@ -871,13 +872,13 @@ def test_shell_and_describe_use_the_managed_worktree_for_the_selected_host_repos
     for directory in (host_repository, tree.directory):
         monkeypatch.chdir(directory)
         with pytest.raises(SystemExit):
-            lifecycle.shell(HCS)
+            lifecycle.shell(HCS, ignore)
         assert replaced[-1][-1] == f"/home/dev/git/{host_repository.name}"
     monkeypatch.chdir(host_repository)
     fake_openshell.sandboxes[HCS] = OpenShellSandbox(name=HCS, phase="Stopped")
     assert (
         f"worktree /home/dev/git/{host_repository.name} from {tree.directory}"
-        in lifecycle.describe(HCS)
+        in lifecycle.describe(HCS, ignore)
     )
     lifecycle.destroy(HCS, discard=False, progress=ignore)
     assert not tree.directory.exists()

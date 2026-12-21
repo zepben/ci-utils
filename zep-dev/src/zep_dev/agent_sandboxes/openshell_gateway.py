@@ -1,12 +1,12 @@
 """zep-dev's own OpenShell gateway: installed, configured, registered and started on demand."""
 
-import logging
 import os
 import socket
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,8 +17,6 @@ from zep_dev.agent_sandboxes.providers import ProviderKind
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.errors import ZepDevError
 from zep_dev.infrastructure import tool_installation
-
-LOG = logging.getLogger(__name__)
 
 NAME = "zep-dev"
 PORT = 17680
@@ -33,6 +31,8 @@ _SUN_PATH_MAX = 107
 # A module attribute so tests replace it.
 spawn = subprocess.Popen
 PROC = Path("/proc")
+
+type Progress = Callable[[str], None]
 
 
 @dataclass(frozen=True)
@@ -113,20 +113,36 @@ def answers() -> bool:
         ) from error
 
 
-def ensure_running() -> Gateway:
+def ensure_running(progress: Progress) -> Gateway:
+    """Report only what it does, so a running gateway prints nothing."""
     paths = gateway_paths(os.environ)
     tool_installation.install_tools(
-        openshell.OPENSHELL_TOOLS, paths.bin_dir, paths.hash_dir
+        openshell.OPENSHELL_TOOLS,
+        paths.bin_dir,
+        paths.hash_dir,
+        _download_notice(progress),
     )
     gateway = Gateway(NAME, paths.bin_dir)
     if not answers():
-        _prepare(paths)
-        _start(paths)
+        _prepare(paths, progress)
+        _start(paths, progress)
     _check_version(gateway, paths)
     return gateway
 
 
-def _prepare(paths: GatewayPaths) -> None:
+def _download_notice(progress: Progress) -> tool_installation.Progress:
+    """install_tools calls this only when it downloads a tool, again on each retry."""
+
+    def notice(
+        label: str, length: int | None
+    ) -> AbstractContextManager[Callable[[int], object]]:
+        progress(f"Downloading {label} {openshell.VERSION}")
+        return nullcontext(lambda _bytes: None)
+
+    return notice
+
+
+def _prepare(paths: GatewayPaths, progress: Progress) -> None:
     paths.state_dir.mkdir(parents=True, exist_ok=True)
     if not (paths.tls_dir / "ca.crt").is_file():
         # Sandboxes reach the OpenShell gateway as host.openshell.internal. Run in the
@@ -144,11 +160,15 @@ def _prepare(paths: GatewayPaths) -> None:
     # Written on every start, so a changed gateway.toml applies when the gateway next starts.
     paths.config.write_text(resource("gateway.toml").read_text())
     if not (paths.registration_dir / "metadata.json").is_file():
-        _register(paths)
+        _register(paths, progress)
 
 
-def _register(paths: GatewayPaths) -> None:
+def _register(paths: GatewayPaths, progress: Progress) -> None:
     """Register the OpenShell gateway for the OpenShell CLI, which also makes it the active one."""
+    progress(
+        f"Registering the OpenShell gateway {NAME} with the OpenShell CLI,"
+        " which makes it the active gateway"
+    )
     mtls = paths.registration_dir / "mtls"
     mtls.mkdir(mode=0o700, parents=True, exist_ok=True)
     mtls.chmod(0o700)
@@ -169,8 +189,11 @@ def _register(paths: GatewayPaths) -> None:
     )
 
 
-def _start(paths: GatewayPaths) -> None:
-    LOG.info("Starting the OpenShell gateway %s on %s", NAME, ENDPOINT)
+def _start(paths: GatewayPaths, progress: Progress) -> None:
+    progress(
+        f"Starting the OpenShell gateway {NAME} on {ENDPOINT}; it keeps running"
+        f" in the background, log: {paths.log}"
+    )
     with paths.log.open("ab") as log:
         process = spawn(
             [

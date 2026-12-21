@@ -113,6 +113,10 @@ def host(
     return host
 
 
+def ignore(message: str) -> None:
+    pass
+
+
 def generate_certs(args: tuple[str, ...], kwargs: dict[str, object]) -> None:
     tls = Path(option_value(args, "--output-dir"))
     (tls / "client").mkdir(parents=True)
@@ -136,7 +140,7 @@ def test_stopped_gateway_is_configured_registered_and_started_detached_quietly(
         "zep-dev",
     )
 
-    gateway = openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running(ignore)
 
     [certs] = host.commands.calls_for(str(paths.bin_dir / "openshell-gateway"))
     environment = certs.kwargs["env"]
@@ -160,11 +164,65 @@ def test_running_gateway_is_used_without_starting_or_registering(
 ) -> None:
     host.answering = True
 
-    openshell_gateway.ensure_running()
+    openshell_gateway.ensure_running(ignore)
 
     assert host.spawned == []
     assert host.commands.calls == []
     assert host.imported == []
+
+
+def test_first_start_reports_registration_and_the_background_gateway_with_its_log(
+    host: GatewayHost,
+) -> None:
+    paths = gateway_paths(os.environ)
+    host.commands.on(
+        str(paths.bin_dir / "openshell-gateway"), "generate-certs", hook=generate_certs
+    ).on(str(paths.bin_dir / "openshell"), "gateway", "add")
+    messages: list[str] = []
+
+    openshell_gateway.ensure_running(messages.append)
+
+    assert messages == [
+        "Registering the OpenShell gateway zep-dev with the OpenShell CLI,"
+        " which makes it the active gateway",
+        "Starting the OpenShell gateway zep-dev on https://127.0.0.1:17680;"
+        f" it keeps running in the background, log: {paths.log}",
+    ]
+
+
+def test_running_gateway_reports_nothing(host: GatewayHost) -> None:
+    host.answering = True
+    messages: list[str] = []
+
+    openshell_gateway.ensure_running(messages.append)
+
+    assert messages == []
+
+
+def test_each_openshell_download_is_reported(
+    host: GatewayHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def install_tools(
+        tools: object,
+        bin_dir: Path,
+        record_dir: Path,
+        progress: tool_installation.Progress = tool_installation.no_progress,
+    ) -> None:
+        for label in ("openshell", "openshell-gateway"):
+            with progress(label, 100) as update:
+                update(100)
+
+    # Over the host fixture's replacement, which replace() would resolve to this module.
+    monkeypatch.setattr(tool_installation, "install_tools", install_tools)
+    host.answering = True
+    messages: list[str] = []
+
+    openshell_gateway.ensure_running(messages.append)
+
+    assert messages == [
+        f"Downloading openshell {openshell.VERSION}",
+        f"Downloading openshell-gateway {openshell.VERSION}",
+    ]
 
 
 def test_restarted_gateway_keeps_its_certificates_and_registration(
@@ -176,7 +234,7 @@ def test_restarted_gateway_keeps_its_certificates_and_registration(
     paths.registration_dir.mkdir(parents=True)
     (paths.registration_dir / "metadata.json").write_text("{}")
 
-    openshell_gateway.ensure_running()
+    openshell_gateway.ensure_running(ignore)
 
     assert host.commands.calls == []
     assert len(host.spawned) == 1
@@ -206,7 +264,7 @@ def test_gateway_of_another_version_is_refused_with_its_pid(
     with pytest.raises(
         ZepDevError, match=rf"0\.1\.11 is running .* \(pid {reported}\)"
     ):
-        openshell_gateway.ensure_running()
+        openshell_gateway.ensure_running(ignore)
 
 
 def test_gateway_this_home_cannot_talk_to_is_reported_as_probably_another_homes(
@@ -219,14 +277,14 @@ def test_gateway_this_home_cannot_talk_to_is_reported_as_probably_another_homes(
         ZepDevError,
         match=r"(?s)started from another HOME holds port 17680.*BadSignature$",
     ):
-        openshell_gateway.ensure_running()
+        openshell_gateway.ensure_running(ignore)
 
 
 def test_provider_profiles_are_imported_only_when_absent(host: GatewayHost) -> None:
     host.answering = True
     host.profiles.add(GITHUB.profile()[0])
 
-    gateway = openshell_gateway.ensure_running()
+    gateway = openshell_gateway.ensure_running(ignore)
     assert host.imported == []
     openshell_gateway.ensure_profiles(gateway, [GITHUB, NEXUS])
 
@@ -244,7 +302,7 @@ def test_gateway_that_exits_on_start_is_reported_with_its_log(
     host.process.returncode = 1
 
     with pytest.raises(ZepDevError, match=f"see {paths.log}"):
-        openshell_gateway.ensure_running()
+        openshell_gateway.ensure_running(ignore)
 
 
 def test_a_gateway_probe_timeout_is_not_permission_to_start_another_gateway(

@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
+from zep_dev.agent_sandboxes.openshell_gateway import Progress
 from zep_dev.agent_sandboxes.spec import (
     DEFAULT_SANDBOX_IMAGE,
     SANDBOX_ENVIRONMENT,
@@ -65,6 +66,8 @@ class FakeOpenShell:
     report_output: SandboxReport = SandboxReport({}, VmReady(), [])
     events: list[tuple[str, str]] = field(default_factory=list)
     fail_at: str | None = None
+    # What ensure_running reports, as when it starts the OpenShell gateway.
+    gateway_messages: tuple[str, ...] = ()
 
     def record(self, operation: str, subject: str) -> None:
         self.events.append((operation, subject))
@@ -74,8 +77,10 @@ class FakeOpenShell:
     def operations(self) -> list[str]:
         return [operation for operation, _ in self.events]
 
-    def ensure_running(self) -> Gateway:
+    def ensure_running(self, progress: Progress) -> Gateway:
         self.record("gateway", self.gateway.name)
+        for message in self.gateway_messages:
+            progress(message)
         return self.gateway
 
     def list_sandboxes(self, gateway: Gateway) -> list[OpenShellSandbox]:

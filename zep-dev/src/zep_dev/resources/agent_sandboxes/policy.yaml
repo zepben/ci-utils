@@ -33,42 +33,44 @@ network_policies:
   container_registries:
     name: container-registries
     # The proxy terminates TLS here, connects upstream by the endpoint's own name and refuses a request whose Host
-    # names another site, so an allowed CDN address reaches only its own host. No credentials here: ghcr.io
+    # names another site, so an allowed CDN address reaches only its own host. Read-only (GET, HEAD, OPTIONS): pulls
+    # work, but nothing can be pushed, even with a registry account of the Agent's own. No credentials here: ghcr.io
     # carries one, so it is in the GitHub provider profile instead; its blobs come from pkg-containers, below.
     endpoints:
-      - {host: quay.io, port: 443}
-      - {host: cdn.quay.io, port: 443}
-      - {host: cdn01.quay.io, port: 443}
-      - {host: cdn02.quay.io, port: 443}
-      - {host: cdn03.quay.io, port: 443}
-      - {host: cdn04.quay.io, port: 443}
-      - {host: cdn05.quay.io, port: 443}
-      - {host: cdn06.quay.io, port: 443}
-      - {host: registry-1.docker.io, port: 443}
-      - {host: auth.docker.io, port: 443}
-      - {host: production.cloudfront.docker.com, port: 443}
-      - {host: production.cloudflare.docker.com, port: 443}
-      - {host: docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com, port: 443}
-      - {host: pkg-containers.githubusercontent.com, port: 443}
+      - {host: quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn01.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn02.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn03.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn04.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn05.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn06.quay.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: registry-1.docker.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: auth.docker.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: production.cloudfront.docker.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: production.cloudflare.docker.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: pkg-containers.githubusercontent.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
     binaries: [{path: /**}]
   packages_and_tools:
     name: packages-and-tools
-    # Terminated as above. No credentials here: Nexus carries one, so it is in the Nexus provider profile instead.
+    # Terminated and read-only as above: downloads work, uploads are refused. No credentials here: Nexus carries one,
+    # so it is in the Nexus provider profile instead.
     endpoints:
-      - {host: pypi.org, port: 443}
-      - {host: files.pythonhosted.org, port: 443}
-      - {host: cloudnative-pg.github.io, port: 443}
-      - {host: cloudnative-pg.io, port: 443}
-      - {host: release-assets.githubusercontent.com, port: 443}
-      - {host: objects.githubusercontent.com, port: 443}
-      - {host: codeload.github.com, port: 443}
-      - {host: repo.maven.apache.org, port: 443}
-      - {host: repo1.maven.org, port: 443}
-      - {host: cdn.amazonlinux.com, port: 443}
-      - {host: get.helm.sh, port: 443}
-      - {host: releases.hashicorp.com, port: 443}
-      - {host: registry.terraform.io, port: 443}
-      - {host: kind.sigs.k8s.io, port: 443}
-      - {host: dl.k8s.io, port: 443}
-      - {host: cdn.dl.k8s.io, port: 443}
+      - {host: pypi.org, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: files.pythonhosted.org, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cloudnative-pg.github.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cloudnative-pg.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: release-assets.githubusercontent.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: objects.githubusercontent.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: codeload.github.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: repo.maven.apache.org, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: repo1.maven.org, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn.amazonlinux.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: get.helm.sh, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: releases.hashicorp.com, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: registry.terraform.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: kind.sigs.k8s.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: dl.k8s.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
+      - {host: cdn.dl.k8s.io, port: 443, protocol: rest, access: read-only, enforcement: enforce}
     binaries: [{path: /**}]

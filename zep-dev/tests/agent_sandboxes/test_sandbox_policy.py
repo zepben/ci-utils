@@ -4,6 +4,8 @@ from zep_dev.agent_sandboxes import sandbox_policy
 from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS
 from zep_dev.agent_sandboxes.resources import resource
 
+READ_ONLY = {"protocol": "rest", "access": "read-only", "enforcement": "enforce"}
+
 
 def read_write() -> list[str]:
     policy = yaml.safe_load(sandbox_policy.render())
@@ -22,9 +24,7 @@ def test_sandbox_policy_refuses_to_run_without_landlock() -> None:
 
 
 def test_hosts_given_a_credential_are_only_in_their_provider_profiles() -> None:
-    """A policy endpoint has no access rules; listing a profile's host there too would give it
-    a second rule without the profile's read-only rules.
-    """
+    """Each such host's access is stated once, in the profile that carries its credential."""
     policy = yaml.safe_load(sandbox_policy.render())
     relayed = {
         endpoint["host"]
@@ -41,9 +41,9 @@ def test_hosts_given_a_credential_are_only_in_their_provider_profiles() -> None:
     assert relayed & credentialed == set()
 
 
-def test_sandbox_policy_terminates_tls_for_every_host() -> None:
-    """A relayed TLS connection is checked only by its address, so through one CDN address it
-    could reach any site that CDN serves.
+def test_sandbox_policy_only_lets_the_sandbox_read_from_its_hosts() -> None:
+    """Inspected, so a CDN address reaches only its own host, and read-only, so nothing can be
+    pushed or uploaded there with an account of the Agent's own.
     """
     policy = yaml.safe_load(sandbox_policy.render())
     endpoints = [
@@ -53,5 +53,5 @@ def test_sandbox_policy_terminates_tls_for_every_host() -> None:
     ]
     assert endpoints
     for endpoint in endpoints:
+        assert endpoint == endpoint | READ_ONLY, endpoint["host"]
         assert "tls" not in endpoint, endpoint["host"]
-        assert endpoint.get("protocol") != "tcp", endpoint["host"]

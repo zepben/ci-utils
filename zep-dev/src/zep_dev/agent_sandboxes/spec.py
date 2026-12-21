@@ -41,6 +41,9 @@ STATE_DIR = SandboxPath(SANDBOX_HOME / ".local/state/zep-dev")
 VM_LOG = SandboxPath(STATE_DIR / "vm.log")
 VM_STATUS_FILE = SandboxPath(STATE_DIR / "vm.status")
 CONTAINER_HOST = f"unix://{RUNTIME_DIR}/podman/{VM_MACHINE}-api.sock"
+# The VM's own path to its rootless Podman socket. Podman's server resolves bind sources in the
+# VM, where CONTAINER_HOST's path does not exist; Testcontainers mounts this path into Ryuk.
+VM_PODMAN_SOCKET = SandboxPath(RUNTIME_DIR / "podman/podman.sock")
 # OpenShell writes its proxy CA here, a new one at every Sandbox start (spike S7 X1).
 PROXY_CA_DIR = SandboxPath(PurePosixPath("/run/openshell-supervisor-ca/material"))
 # The VM keeper copies the proxy CA here at every start, as files for every client that reads
@@ -55,6 +58,12 @@ JAVA_TRUST_OPTIONS = (
 
 SANDBOX_ENVIRONMENT = {
     "CONTAINER_HOST": CONTAINER_HOST,
+    # Testcontainers reads DOCKER_HOST, not CONTAINER_HOST.
+    "DOCKER_HOST": CONTAINER_HOST,
+    "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": str(VM_PODMAN_SOCKET),
+    # Ryuk needs this to read the VM's Podman socket under SELinux; it runs only in the
+    # Sandbox's own rootless VM.
+    "TESTCONTAINERS_RYUK_PRIVILEGED": "true",
     "ZEP_DEV_STATE_DIR": str(STATE_DIR),
     "ZEP_DEV_VM_MACHINE": VM_MACHINE,
     "ZEP_DEV_VM_MEMORY_DIR": str(VM_MEMORY_DIR),

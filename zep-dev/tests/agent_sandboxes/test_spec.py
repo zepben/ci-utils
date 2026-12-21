@@ -91,6 +91,14 @@ def test_sandbox_environment_points_podman_at_the_vm_of_the_sandbox_user() -> No
     assert SANDBOX_ENVIRONMENT["ZEP_DEV_VM_MEMORY_DIR"] == "/var/lib/zep-dev/vm-memory"
 
 
+def test_sandbox_environment_gives_testcontainers_the_vm_socket_to_mount() -> None:
+    assert SANDBOX_ENVIRONMENT["DOCKER_HOST"] == SANDBOX_ENVIRONMENT["CONTAINER_HOST"]
+    assert SANDBOX_ENVIRONMENT["TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"] == (
+        "/run/user/1000/podman/podman.sock"
+    )
+    assert SANDBOX_ENVIRONMENT["TESTCONTAINERS_RYUK_PRIVILEGED"] == "true"
+
+
 @pytest.mark.parametrize(
     ("text", "status"),
     [

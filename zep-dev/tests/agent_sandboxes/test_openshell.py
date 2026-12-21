@@ -546,3 +546,55 @@ def test_only_the_agent_snapshot_directory_is_mounted_read_only_outside_home() -
         "read_only": True,
         "selinux_label": "shared",
     }
+
+
+def test_an_exported_profile_gives_its_version_and_endpoints(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    exported = {
+        "id": "zep-dev-allowed-endpoints",
+        "resource_version": 4,
+        "display_name": "Allowed endpoints",
+        "endpoints": [{"host": "foo.example", "port": 443, "protocol": "rest"}],
+    }
+    calls = fake_execute(openshell).on(
+        *GATEWAY.command("provider", "profile", "export"), stdout=json.dumps(exported)
+    )
+
+    profile = openshell.export_profile(GATEWAY, "zep-dev-allowed-endpoints")
+
+    assert profile.resource_version == 4
+    assert [(e.host, e.port) for e in profile.endpoints] == [("foo.example", 443)]
+    [call] = calls.calls
+    assert call.args[-4:] == ("zep-dev-allowed-endpoints", "--global", "-o", "json")
+
+
+def test_profile_changes_target_the_platform_scoped_profile(
+    fake_execute: FakeExecuteFactory,
+) -> None:
+    written: list[str] = []
+    calls = (
+        fake_execute(openshell)
+        .on(
+            *GATEWAY.command("provider", "profile", "update"),
+            hook=lambda args, kwargs: written.append(
+                Path(option_value(args, "-f")).read_text()
+            ),
+        )
+        .on(*GATEWAY.command("provider", "profile", "delete"))
+    )
+
+    openshell.update_profile(GATEWAY, "p", '{"id": "p"}')
+    openshell.delete_profile(GATEWAY, "p")
+
+    update, delete = (call.args[len(GATEWAY.command()) :] for call in calls.calls)
+    assert update[:5] + update[6:] == (
+        "provider",
+        "profile",
+        "update",
+        "p",
+        "-f",
+        "--global",
+    )
+    assert written[0] == '{"id": "p"}'
+    assert delete == ("provider", "profile", "delete", "p", "--global")

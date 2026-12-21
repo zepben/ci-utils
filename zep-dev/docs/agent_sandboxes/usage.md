@@ -154,6 +154,25 @@ inspect `~/git`. If the selected directory is missing, the shell warns and
 starts in the Sandbox home. A missing or incomplete Clone can block **all**
 fetches during cleanup. Recover work from each repository before discarding it.
 
+## Reach another host
+
+When the Agent needs a host the Sandbox policy does not allow, find it in the denials,
+then allow it for every Sandbox. Running Sandboxes can reach it within about ten seconds.
+
+```sh
+zep-dev sandbox denials hcs-auth
+zep-dev sandbox endpoints allow foo.example bar.example:8443   # port 443 by default
+zep-dev sandbox endpoints list
+zep-dev sandbox endpoints remove bar.example:8443
+```
+
+Access is read-only, like the packaged hosts: downloads work, uploads are refused.
+The OpenShell gateway refuses an endpoint that conflicts with one already attached
+to a Sandbox. Allowing a listed endpoint or removing an unlisted one changes nothing.
+
+The gateway keeps the list, so a recreated gateway loses it. Propose hosts every Sandbox
+needs for [policy.yaml](../../src/zep_dev/resources/agent_sandboxes/policy.yaml) instead.
+
 ## Cleanup
 
 Stop writers first. On the Host, `zep-dev sandbox destroy hcs-auth` checks for

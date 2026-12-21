@@ -92,8 +92,8 @@ class GatewayHost:
     def profile_ids(self, gateway: Gateway) -> set[str]:
         return self.profiles
 
-    def import_profile(self, gateway: Gateway, path: Path) -> None:
-        self.imported.append(path.read_text())
+    def import_profile(self, gateway: Gateway, document: str) -> None:
+        self.imported.append(document)
 
 
 @pytest.fixture

@@ -103,6 +103,8 @@ def test_a_bare_clone_means_the_current_repository(
         (["link", "hcs"], "No such command"),
         (["unlink", "hcs"], "No such command"),
         (["describe", "-a"], "No such option"),
+        (["endpoints", "allow", "foo.example:abc"], "must be HOST or HOST:PORT"),
+        (["endpoints", "allow"], "Missing argument"),
     ],
 )
 def test_invalid_arguments_are_refused_before_anything_runs(
@@ -142,3 +144,18 @@ def test_gateway_startup_is_reported_on_stderr_so_stdout_stays_parseable(
     assert result.exit_code == 0, result.output
     assert result.stdout == stdout
     assert result.stderr == "Starting the OpenShell gateway zep-dev\n"
+
+
+def test_endpoints_list_prints_one_per_line_and_nothing_when_empty(
+    fake_openshell: FakeOpenShell,
+) -> None:
+    assert CliRunner().invoke(sandbox, ["endpoints", "list"]).stdout == ""
+
+    allowed = CliRunner().invoke(
+        sandbox, ["endpoints", "allow", "foo.example", "bar.example:8443"]
+    )
+    result = CliRunner().invoke(sandbox, ["endpoints", "list"])
+
+    assert allowed.exit_code == 0, allowed.output
+    assert allowed.stdout == ""
+    assert result.stdout == "bar.example:8443\nfoo.example:443\n"

@@ -4,12 +4,13 @@ import os
 import shlex
 import shutil
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, assert_never
 
 from zep_dev.agent_sandboxes import (
+    allowed_endpoints,
     openshell,
     openshell_gateway,
     providers,
@@ -30,6 +31,7 @@ from zep_dev.agent_sandboxes.spec import (
     REPOSITORIES_DIR,
     SANDBOX_HOME,
     VM_LOG,
+    AllowedEndpoint,
     Bind,
     Mount,
     RepositorySelection,
@@ -169,9 +171,16 @@ def preflight(
         plans,
         selected_mounts,
         selected_agents,
-        (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
+        (*ours.values(), *(p for p in existing if _attached_at_creation(p))),
         providers.new_providers(missing),
         paths,
+    )
+
+
+def _attached_at_creation(provider: str) -> bool:
+    """The Developer's own providers, and the allowed endpoints' while there are any."""
+    return provider == allowed_endpoints.PROFILE or not provider.startswith(
+        RESERVED_PREFIX
     )
 
 
@@ -423,6 +432,33 @@ def denials(name: SandboxName, *, follow: bool, progress: Progress) -> Iterator[
     gateway = openshell_gateway.ensure_running(progress)
     _require(gateway, name)
     return openshell.denials(gateway, name, follow=follow)
+
+
+def allow_endpoints(endpoints: Sequence[AllowedEndpoint], progress: Progress) -> None:
+    gateway = openshell_gateway.ensure_running(progress)
+    before = allowed_endpoints.change(gateway, add=endpoints)
+    if allowed := _joined(e for e in endpoints if e not in before):
+        progress(f"Allowed for every Sandbox until the gateway is recreated: {allowed}")
+    if already := _joined(e for e in endpoints if e in before):
+        progress(f"Already allowed: {already}")
+
+
+def remove_endpoints(endpoints: Sequence[AllowedEndpoint], progress: Progress) -> None:
+    gateway = openshell_gateway.ensure_running(progress)
+    before = allowed_endpoints.change(gateway, drop=endpoints)
+    if removed := _joined(e for e in endpoints if e in before):
+        progress(f"No longer allowed: {removed}")
+    if unlisted := _joined(e for e in endpoints if e not in before):
+        progress(f"Not listed: {unlisted}")
+
+
+def list_allowed_endpoints(progress: Progress) -> list[AllowedEndpoint]:
+    gateway = openshell_gateway.ensure_running(progress)
+    return sorted(allowed_endpoints.listed(gateway))
+
+
+def _joined(endpoints: Iterable[AllowedEndpoint]) -> str:
+    return ", ".join(str(e) for e in sorted(set(endpoints)))
 
 
 def destroy(name: SandboxName, *, discard: bool, progress: Progress) -> None:

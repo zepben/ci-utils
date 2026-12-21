@@ -10,8 +10,10 @@ from zep_dev.agent_sandboxes.spec import (
     DEFAULT_SANDBOX_IMAGE,
     SANDBOX_IMAGE_CONTRACT,
     SANDBOX_IMAGE_LABEL,
+    AllowedEndpoint,
     SandboxName,
     VmMemory,
+    allowed_endpoint,
     sandbox_name,
     sandboxes_directory,
 )
@@ -21,6 +23,15 @@ from zep_dev.infrastructure.completion import matching_directories
 def _name(ctx: click.Context, param: click.Parameter, value: str) -> SandboxName:
     try:
         return sandbox_name(value)
+    except ValueError as error:
+        raise click.BadParameter(str(error)) from error
+
+
+def _endpoints(
+    ctx: click.Context, param: click.Parameter, values: tuple[str, ...]
+) -> tuple[AllowedEndpoint, ...]:
+    try:
+        return tuple(allowed_endpoint(value) for value in values)
     except ValueError as error:
         raise click.BadParameter(str(error)) from error
 
@@ -192,3 +203,37 @@ def denials_command(name: SandboxName, follow: bool) -> None:
 )
 def destroy_command(name: SandboxName, discard: bool) -> None:
     lifecycle.destroy(name, discard=discard, progress=_progress)
+
+
+@sandbox.group(
+    "endpoints",
+    help="Endpoints every Sandbox may read, beyond its policy. The gateway keeps them,"
+    " so a recreated gateway loses them: add lasting ones to policy.yaml.",
+)
+def endpoints_group() -> None:
+    pass
+
+
+endpoints_argument = click.argument(
+    "endpoints", nargs=-1, required=True, metavar="HOST[:PORT]...", callback=_endpoints
+)
+
+
+@endpoints_group.command(
+    "allow", help="Allow read-only access for every Sandbox; the port defaults to 443"
+)
+@endpoints_argument
+def allow_endpoints_command(endpoints: tuple[AllowedEndpoint, ...]) -> None:
+    lifecycle.allow_endpoints(endpoints, _progress)
+
+
+@endpoints_group.command("remove", help="Stop allowing access for every Sandbox")
+@endpoints_argument
+def remove_endpoints_command(endpoints: tuple[AllowedEndpoint, ...]) -> None:
+    lifecycle.remove_endpoints(endpoints, _progress)
+
+
+@endpoints_group.command("list", help="Print the allowed endpoints, one per line")
+def list_endpoints_command() -> None:
+    for endpoint in lifecycle.list_allowed_endpoints(_progress):
+        click.echo(endpoint)

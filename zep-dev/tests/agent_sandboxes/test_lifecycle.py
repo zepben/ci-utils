@@ -22,6 +22,7 @@ from zep_dev.agent_sandboxes.openshell import (
 from zep_dev.agent_sandboxes.openshell_gateway import Progress
 from zep_dev.agent_sandboxes.providers import GITHUB, NEXUS
 from zep_dev.agent_sandboxes.spec import (
+    AllowedEndpoint,
     Bind,
     RepositorySelection,
     SandboxName,
@@ -229,6 +230,44 @@ def test_create_attaches_the_current_zep_dev_providers_and_the_developers_own(
         NEXUS_PROVIDER,
         "litellm",
     )
+
+
+def test_create_attaches_the_allowed_endpoints_only_while_there_are_any(
+    fake_openshell: FakeOpenShell,
+) -> None:
+    fake_openshell.providers |= OURS
+    create(name=sandbox_name("ewb"))
+    fake_openshell.providers.add("zep-dev-allowed-endpoints")
+
+    create()
+
+    assert "zep-dev-allowed-endpoints" not in fake_openshell.created["ewb"].providers
+    assert fake_openshell.created[HCS].providers == (
+        GITHUB_PROVIDER,
+        NEXUS_PROVIDER,
+        "zep-dev-allowed-endpoints",
+    )
+
+
+def test_endpoint_changes_report_what_changed_and_that_the_gateway_keeps_them(
+    fake_openshell: FakeOpenShell,
+) -> None:
+    messages: list[str] = []
+    foo, bar = AllowedEndpoint("foo.example", 443), AllowedEndpoint("bar.example", 443)
+    lifecycle.allow_endpoints([foo], ignore)
+
+    lifecycle.allow_endpoints([foo, bar], messages.append)
+    lifecycle.remove_endpoints(
+        [bar, AllowedEndpoint("typo.example", 443)], messages.append
+    )
+
+    assert messages == [
+        "Allowed for every Sandbox until the gateway is recreated: bar.example:443",
+        "Already allowed: foo.example:443",
+        "No longer allowed: bar.example:443",
+        "Not listed: typo.example:443",
+    ]
+    assert lifecycle.list_allowed_endpoints(ignore) == [foo]
 
 
 def test_create_applies_the_sandbox_policy(fake_openshell: FakeOpenShell) -> None:

@@ -77,10 +77,11 @@ def test_non_cli_modules_do_not_import_cli() -> None:
     assert violations == []
 
 
-def test_managed_tool_support_does_not_import_command_execution() -> None:
+@pytest.mark.parametrize("module", ["tools.py", "tool_installation.py"])
+def test_managed_tool_support_does_not_import_command_execution(module: str) -> None:
     # Execution validates tools; the reverse dependency would create a cycle.
     assert "zep_dev.infrastructure.execution" not in imports(
-        SRC / "infrastructure/tools.py"
+        SRC / "infrastructure" / module
     )
 
 

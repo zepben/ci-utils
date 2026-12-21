@@ -1,55 +1,121 @@
+import shutil
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
 
-from zep_dev.errors import ZepDevError
-from zep_dev.infrastructure import tools
+from zep_dev.infrastructure import tool_installation, tools
 
 
 @pytest.fixture
-def bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    d = tmp_path / "bin"
-    d.mkdir()
-    monkeypatch.setattr(tools, "get_bin_dir", lambda: d)
-    monkeypatch.setenv("PATH", f"{d}:{tmp_path}")
+def bin_dir() -> Path:
+    d = tools.get_bin_dir()
+    d.mkdir(parents=True)
+    tools.get_record_dir().mkdir()
     return d
 
 
-def test_resolve_missing(bin_dir: Path) -> None:
-    with pytest.raises(ZepDevError, match="not installed"):
-        tools.resolve("kind")
+@pytest.fixture
+def installed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace downloads with a stub executable; collect the names installed."""
+    names: list[str] = []
+
+    def install_stub(
+        tool: tools.RequiredTool, bin_dir: Path, progress: object = None
+    ) -> Path:
+        names.append(tool.name)
+        return install_fake_binary(tool, bin_dir)
+
+    monkeypatch.setattr(tool_installation, "install_binary_tool", install_stub)
+    return names
 
 
-def test_resolve_not_executable(bin_dir: Path) -> None:
+def install_fake_binary(tool: tools.RequiredTool, bin_dir: Path) -> Path:
+    executable = bin_dir / tool.name
+    executable.write_text("#!/bin/sh\n")
+    executable.chmod(0o755)
+    return executable
+
+
+KIND = tools.TOOLS_BY_NAME["kind"]
+
+
+def test_resolve_installs_a_missing_tool(bin_dir: Path, installed: list[str]) -> None:
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+    assert tool_installation.is_installed(KIND, bin_dir, tools.get_record_dir())
+
+
+def test_resolve_reinstalls_a_tool_that_is_not_executable(
+    bin_dir: Path, installed: list[str]
+) -> None:
     (bin_dir / "kind").write_text("data")
-    with pytest.raises(ZepDevError, match="not installed"):
-        tools.resolve("kind")
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
 
 
-def test_resolve_unknown(bin_dir: Path) -> None:
+def test_resolve_reinstalls_a_deleted_tool_whose_record_remains(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+
+
+def test_resolve_keeps_the_tool_this_zep_dev_pins(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    install_fake_binary(KIND, bin_dir)
+    KIND.write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == []
+
+
+def test_resolve_replaces_a_tool_installed_from_another_manifest(
+    bin_dir: Path, installed: list[str]
+) -> None:
+    install_fake_binary(KIND, bin_dir)
+    KIND.model_copy(update={"version": "v0.0.1"}).write_record(tools.get_record_dir())
+
+    tool_installation.resolve("kind")
+
+    assert installed == ["kind"]
+    assert KIND.is_recorded(tools.get_record_dir())
+
+
+def test_resolve_refuses_an_unmanaged_tool(installed: list[str]) -> None:
     with pytest.raises(Exception, match="Failed to locate tool"):
-        tools.resolve("nosuch")
+        tool_installation.resolve("nosuch")
+
+    assert installed == []
 
 
-def test_tool_paths_follow_the_application_virtualenv_parent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("in_virtualenv", [True, False], ids=["virtualenv", "system"])
+def test_tool_location_does_not_depend_on_the_virtualenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_virtualenv: bool
 ) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "application" / ".venv"))
+    cache = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "python"))
+    prefix = (
+        tmp_path / "application" / ".venv" if in_virtualenv else tmp_path / "python"
+    )
+    monkeypatch.setattr(sys, "prefix", str(prefix))
 
-    assert tools.get_repo_name() == "application"
-    assert tools.get_tools_dir() == home / ".local/share/application"
-    assert tools.get_bin_dir() == home / ".local/share/application/bin"
-    assert tools.get_hash_dir() == home / ".local/share/application/hash"
+    assert tools.get_tools_dir() == cache / "zep-dev/tools"
+    assert tools.get_bin_dir() == cache / "zep-dev/tools/bin"
+    assert tools.get_record_dir() == cache / "zep-dev/tools/records"
 
 
-def test_tool_paths_refuse_execution_outside_a_virtualenv(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
-
-    with pytest.raises(ZepDevError, match="application virtualenv"):
-        tools.get_tools_dir()
+@pytest.mark.parametrize("command", ["yamale", "yamllint"])
+def test_ct_validators_are_installed_beside_zep_dev(command: str) -> None:
+    assert shutil.which(command, path=sysconfig.get_path("scripts"))

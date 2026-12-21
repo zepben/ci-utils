@@ -36,7 +36,8 @@ and fetched branches on the Host.
 | Term | Meaning | Code or contract |
 | --- | --- | --- |
 | **Sandbox spec** | The name, Sandbox image and VM memory fixed at creation. The Host records the repository selection separately. | `SandboxSpec` |
-| **Sandbox image** | The locally built container image that supplies the Agents, tools and VM disk. The spec records its reference and immutable ID. | `SandboxImage`, `sandbox_image.resolve` |
+| **Agent snapshot** | A private copy of a Developer-selected standalone executable, mounted read-only for the life of one Sandbox. | `Agent`, `snapshot_agents`, `SandboxHostPaths.agents` |
+| **Sandbox image** | The locally built container image that supplies the Agent mount point, tools and VM disk. The spec records its reference and immutable ID. | `SandboxImage`, `sandbox_image.resolve` |
 | **Sandbox image contract** | The versioned agreement between the image and zep-dev about the user, paths and runtime the image supplies. | `SANDBOX_IMAGE_LABEL`, `SANDBOX_IMAGE_CONTRACT`, [Containerfile](../../../sandbox-image/Containerfile) |
 | **Sandbox policy** | The OpenShell policy zep-dev applies at creation to restrict filesystem and network access. | `sandbox_policy.render` |
 
@@ -72,6 +73,6 @@ These come from outside this repository. Do not rename them.
 | **CDI**, **Landlock**, **KVM**, **seccomp** | Container and kernel vocabulary. |
 | **Kind** | Tool vocabulary. The VM runs Kind clusters; this context does not manage them. |
 | **dev-env** | The Developer's development container. |
-| **harness** | The launcher that runs an Agent through the LiteLLM gateway's OpenShell provider. |
+| **harness** | The Host tool used to register the LiteLLM provider's offline session. Not needed inside a Sandbox. |
 | **GHCR**, **Nexus** | Registries accessed through OpenShell providers. |
 | **Environment**, **Template** | Terms of the [Development Environments bounded context](../development_environments/language.md). This context never creates or reads one; Agents create Environments inside a Sandbox with zep-dev, unchanged. |

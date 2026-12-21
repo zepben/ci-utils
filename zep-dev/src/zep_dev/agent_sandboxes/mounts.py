@@ -1,60 +1,39 @@
 """Mounts: Host files and directories mounted read-only in a Sandbox.
 
-Standard Mounts come from the Developer's sandboxes.yaml, read from the Host only, never
-from the current directory or a repository: an Agent can write to Binds and Clones, so a
-file there could widen the next Sandbox's Mounts. Ad-hoc Mounts come from
-`sandbox create --mount` and are added to them.
+Ad-hoc Mounts from `sandbox create --mount` are added to the standard Mounts.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
-import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError
-
+from zep_dev.agent_sandboxes.config import SandboxesConfig
 from zep_dev.agent_sandboxes.spec import (
     Mount,
     SandboxHostPaths,
     check_mount_targets,
     overlaps,
     parse_mount,
-    sandboxes_config_path,
 )
 from zep_dev.errors import ZepDevError
 
 
-class SandboxesConfig(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    mounts: tuple[str, ...] = ()
-
-
 def select_mounts(
     paths: SandboxHostPaths,
-    environ: Mapping[str, str],
+    config: SandboxesConfig,
     ad_hoc: Sequence[str],
     cwd: Path,
 ) -> tuple[Mount, ...]:
     """The standard Mounts, then the ad-hoc ones, each with its Host path's symlinks followed."""
-    host_home = Path(environ["HOME"])
-    path = sandboxes_config_path(environ)
     mounts = [
-        _parse(entry, host_home, None, f"Mount {entry!r} in {path}")
-        for entry in _standard_entries(path)
+        _parse(entry, config.home, None, f"Mount {entry!r} in {config.path}")
+        for entry in config.mounts
     ]
-    mounts += [_parse(entry, host_home, cwd, f"--mount {entry!r}") for entry in ad_hoc]
+    mounts += [
+        _parse(entry, config.home, cwd, f"--mount {entry!r}") for entry in ad_hoc
+    ]
     check_mount_targets(mounts)
     state = paths.zep_dev_state.resolve()
     return tuple(_resolve(mount, state) for mount in mounts)
-
-
-def _standard_entries(path: Path) -> tuple[str, ...]:
-    if not path.exists():
-        return ()
-    try:
-        document = yaml.safe_load(path.read_text())
-        return SandboxesConfig.model_validate(document or {}).mounts
-    except (OSError, yaml.YAMLError, ValidationError) as error:
-        raise ZepDevError(f"Cannot read {path}: {error}") from error
 
 
 def _parse(entry: str, host_home: Path, cwd: Path | None, origin: str) -> Mount:

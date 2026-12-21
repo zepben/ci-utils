@@ -18,6 +18,8 @@ from zep_dev.agent_sandboxes import (
     sandbox_policy,
     worktrees,
 )
+from zep_dev.agent_sandboxes.agents import Agent, select_agents, snapshot_agents
+from zep_dev.agent_sandboxes.config import read_config
 from zep_dev.agent_sandboxes.host_files import write_private_file
 from zep_dev.agent_sandboxes.mounts import select_mounts
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
@@ -61,6 +63,7 @@ class CreationPlan:
     binds: tuple[Bind, ...]
     worktree_plans: tuple[worktrees.WorktreePlan, ...]
     mounts: tuple[Mount, ...]
+    agents: tuple[Agent, ...]
     providers: tuple[str, ...]
     missing_providers: tuple[NewProvider, ...]
     paths: SandboxHostPaths
@@ -103,6 +106,12 @@ def create(
     if plan.paths.directory.exists():
         progress(f"Removing the stale operational directory {plan.paths.directory}")
         shutil.rmtree(plan.paths.directory)
+    # A failed copy must not leave a record of Worktrees we have not created.
+    if plan.agents:
+        progress(
+            "Snapshotting Agents: " + ", ".join(agent.name for agent in plan.agents)
+        )
+        snapshot_agents(plan.agents, plan.paths.agents)
     # Even failed startup must leave a known selection, including when it is empty.
     repositories.record(plan.paths, plan.clones, plan.binds, plan.worktrees)
     for item in plan.worktree_plans:
@@ -142,7 +151,9 @@ def preflight(
     clones, binds = repositories.resolve_selection(
         paths, clone_paths, bind_paths, tuple(item.worktree for item in plans)
     )
-    selected_mounts = select_mounts(paths, os.environ, mounts, Path.cwd())
+    config = read_config(os.environ)
+    selected_mounts = select_mounts(paths, config, mounts, Path.cwd())
+    selected_agents = select_agents(paths, config)
     spec = SandboxSpec(
         name=name,
         vm_memory=vm_memory,
@@ -157,6 +168,7 @@ def preflight(
         binds,
         plans,
         selected_mounts,
+        selected_agents,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
         providers.new_providers(missing),
         paths,
@@ -188,6 +200,7 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
             binds=plan.binds,
             worktrees=plan.worktrees,
             mounts=plan.mounts,
+            agent_directory=plan.paths.agents if plan.agents else None,
             policy=policy,
             providers=plan.providers,
             cpus=os.cpu_count() or 1,

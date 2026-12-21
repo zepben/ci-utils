@@ -85,6 +85,8 @@ def test_create_runs_its_steps_in_order(fake_openshell: FakeOpenShell) -> None:
 
     create()
 
+    assert fake_openshell.created[HCS].agent_directory is None
+    assert not sandbox_host_paths(os.environ, HCS).agents.exists()
     assert fake_openshell.operations() == [
         "gateway",
         "find",
@@ -970,4 +972,57 @@ def test_create_refuses_a_bad_mount_before_creating_anything(
     sandboxes_config.write_text("mounts: [~/missing]\n")
     with pytest.raises(ZepDevError, match="Cannot mount"):
         create()
+    assert "create" not in fake_openshell.operations()
+
+
+def test_create_mounts_the_snapshots_and_destroy_preserves_the_host_agents(
+    fake_openshell: FakeOpenShell, isolated_home: Path, sandboxes_config: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    source = isolated_home / "client"
+    source.write_bytes(b"original")
+    source.chmod(0o755)
+    (isolated_home / "notes").mkdir()
+    sandboxes_config.write_text(
+        "agents: {first: ~/client, second: ~/client}\nmounts: [~/notes]\n"
+    )
+    create()
+    sandbox = fake_openshell.created[HCS]
+    assert len(sandbox.mounts) == 1
+    directory = sandbox.agent_directory
+    assert directory == sandbox_host_paths(os.environ, HCS).agents
+    assert {p.name for p in directory.iterdir()} == {"first", "second"}
+    sandboxes_config.write_text("agents: {missing: ~/gone}\n")
+    lifecycle.destroy(HCS, discard=False, progress=ignore)
+    assert not directory.exists()
+    assert source.read_bytes() == b"original"
+
+
+def test_an_unavailable_agent_fails_preflight_before_provisioning(
+    fake_openshell: FakeOpenShell, sandboxes_config: Path
+) -> None:
+    sandboxes_config.write_text("agents: {claude: ~/missing}\n")
+    with pytest.raises(ZepDevError, match="claude.*missing.*sandboxes.yaml"):
+        create()
+    assert not sandbox_host_paths(os.environ, HCS).directory.exists()
+    assert fake_openshell.operations() == ["gateway", "find"]
+
+
+def test_failed_agent_copy_does_not_record_or_create_worktrees(
+    fake_openshell: FakeOpenShell,
+    sandboxes_config: Path,
+    host_repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_openshell.providers |= OURS
+    sandboxes_config.write_text("agents: {client: /usr/bin/true}\n")
+
+    def fail_copy(*args: object) -> None:
+        raise ZepDevError("copy failed")
+
+    monkeypatch.setattr(lifecycle, "snapshot_agents", fail_copy)
+    with pytest.raises(ZepDevError, match="copy failed"):
+        create(worktrees=(host_repository,))
+    assert not sandbox_host_paths(os.environ, HCS).repositories.exists()
+    assert not (host_repository.parent / "worktrees").exists()
     assert "create" not in fake_openshell.operations()

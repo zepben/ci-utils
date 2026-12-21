@@ -7,8 +7,6 @@
 #                    decoded Basic value.
 # Endpoint access:   nexus.z.zepben.cloud read-only: Maven and npm resolve, deploys
 #                    and publishes are denied, whatever the Nexus user may do.
-#                    TLS-terminated for every client, so the VM and its containers
-#                    trust the proxy CA (the VM keeper's trust directory).
 
 display_name: Nexus
 description: Zepben's Nexus repositories (Maven, npm)

@@ -65,7 +65,8 @@ rejected) and `local_inputs.py` for Bindings.
   fetch Kind wrappers with a `git::ssh` source. Providers are cached under
   `${XDG_CACHE_HOME:-~/.cache}/zep-dev/terraform-plugins`; the runtime root's lock
   file lives in the operational directory, so provider versions are fixed per
-  Environment.
+  Environment. `SSL_CERT_FILE` and `SSL_CERT_DIR` are passed through when set, so a
+  TLS-intercepting proxy's CA applies.
 - A supporting service uses the Environment namespace unless it names another
   (`ExecutionTarget.namespace_for`).
 - Different names never share a cluster, namespace or files.

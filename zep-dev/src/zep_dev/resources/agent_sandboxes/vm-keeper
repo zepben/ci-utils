@@ -2,7 +2,8 @@
 # Main process of every Sandbox: initialises the VM on first start; starts it and its Kind nodes on every start;
 # bounds the guest's unwritten data, because a Sandbox stop kills the VM within seconds.
 # Before the VM starts, copies the proxy CA into the trust directory and writes the credential files, which hold
-# only placeholders. OpenShell's proxy replaces them at hosts where it terminates TLS, so the VM must trust its CA.
+# only placeholders. OpenShell's proxy terminates TLS for every host and replaces them at their providers' hosts, so
+# the VM must trust its CA.
 exec </dev/null                                   # podman machine reads stdin (K2)
 state=${ZEP_DEV_STATE_DIR:?}; mkdir -p "$state"; exec >>"$state/vm.log" 2>&1
 runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman
@@ -45,9 +46,7 @@ kill_vm() {                                       # podman machine stop can't st
 refresh_trust() {   # the proxy CA changes at every start (S7 X1); clients that read none of OpenShell's variables use these
   ca=${ZEP_DEV_PROXY_CA_DIR:?}
   install -D -m 0644 "$ca/ca-bundle.crt" "$trust/ca-bundle.pem" || return   # OpenShell writes 0444; cp would keep it
-  # ghcr.io is the one registry whose TLS the proxy terminates. containerd reads certs.d/ghcr.io/*.crt at the path the
-  # VM's containers mount, because the directory has no hosts.toml.
-  install -D -m 0644 "$ca/ca.crt" "$trust/certs.d/ghcr.io/ca.crt" || return
+  install -D -m 0644 "$ca/ca.crt" "$trust/ca.crt" || return   # the VM's trust anchor (configure_vm)
   cacerts=$(dirname "$(readlink -f "$(command -v keytool)")")/../lib/security/cacerts
   rm -f "$trust/truststore.p12"
   # -srcstorepass is the JDK cacerts' own, well-known password, not ours
@@ -113,22 +112,32 @@ EOF
 }
 
 configure_vm() {   # the VM trusts what the Sandbox trusts: its own processes, podman's pulls and ADD <url> included,
-                   # through the system trust; its containers through the trust directory
-  # Before anything uses the VM's Podman API: a running podman.service keeps the containers.conf it started with (S7 X3).
+                   # through the system trust; so do its containers, which also get the trust directory
   conf=/etc/containers/containers.conf.d anchor=/etc/pki/ca-trust/source/anchors/openshell-proxy.crt
-  podman machine ssh "$machine" sudo sh -c "'mkdir -p $conf && cp $trust/certs.d/ghcr.io/ca.crt $anchor && update-ca-trust && cat > $conf/zep-dev.conf'" <<EOF
+  # Containers get the VM's system trust: RHEL-family clients read /etc/pki/ca-trust; Debian-family ones, Alpine and Go
+  # read /etc/ssl/certs/ca-certificates.crt, which links into it. Overlays, so a RUN step may upgrade ca-certificates:
+  # its writes are discarded, and update-ca-trust there keeps the anchor. A copy owned by the user running Podman, root
+  # in a container: the VM's root maps to no user there, so a package could not replace the files. Rebuilt before any
+  # container starts.
+  copy=/var/lib/zep-dev/trust
+  podman machine ssh "$machine" sudo sh -c "'mkdir -p $conf && cp $trust/ca.crt $anchor && update-ca-trust && \
+    rm -rf $copy && mkdir -p $copy && cp -a /etc/pki/ca-trust /etc/ssl/certs $copy/ && chown -R \$SUDO_UID:\$SUDO_GID $copy && \
+    cat > $conf/zep-dev.conf'" <<EOF || return
 [containers]
 env = [
-  "SSL_CERT_FILE=$trust/ca-bundle.pem",
   "NODE_EXTRA_CA_CERTS=$trust/ca-bundle.pem",
   "JAVA_TOOL_OPTIONS=$java_trust",
 ]
 volumes = [
   "$trust:$trust:ro",
   "$trust/mavenrc:/root/.mavenrc:ro",
-  "$trust/certs.d:/etc/containerd/certs.d:ro",
+  "$copy/ca-trust:/etc/pki/ca-trust:O",
+  "$copy/certs:/etc/ssl/certs:O",
 ]
 EOF
+  # podman machine start's readiness check has already started podman.service, which keeps the containers.conf it
+  # started with (S7 X3); stopped, the next client starts it again with the drop-in.
+  podman machine ssh "$machine" systemctl --user stop podman.service
 }
 
 init_vm() {

@@ -255,3 +255,22 @@ def test_terraform_receives_the_ssh_agent_only_when_one_is_set(
     target = execution_target("first", environ={"XDG_STATE_HOME": str(tmp_path)})
     with terraform.terraform_environment(target) as env:
         assert env.get("SSH_AUTH_SOCK") == agent
+
+
+CA_SETTINGS = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+@pytest.mark.parametrize(
+    "ca",
+    [{"SSL_CERT_FILE": "/proxy/ca-bundle.pem", "SSL_CERT_DIR": "/proxy/certs"}, {}],
+)
+def test_terraform_receives_the_ca_settings_only_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca: dict[str, str]
+) -> None:
+    for name in CA_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in ca.items():
+        monkeypatch.setenv(name, value)
+    target = execution_target("first", environ={"XDG_STATE_HOME": str(tmp_path)})
+    with terraform.terraform_environment(target) as env:
+        assert {name: env[name] for name in CA_SETTINGS if name in env} == ca

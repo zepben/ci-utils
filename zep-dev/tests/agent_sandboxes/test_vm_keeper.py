@@ -255,12 +255,9 @@ def test_vm_keeper_copies_the_proxy_ca_of_each_start_before_the_vm_starts(
     run = run_vm_keeper(machine_exists=True, ca="CA-2")
 
     assert (run.trust / "ca-bundle.pem").read_text() == "SYSTEM\nCA-2"
-    assert (run.trust / "certs.d/ghcr.io/ca.crt").read_text() == "CA-2"
+    assert (run.trust / "ca.crt").read_text() == "CA-2"
     assert (run.trust / "truststore.p12").read_text() == "CA-2"
     assert "trust present" in run.podman_calls
-    # Without hosts.toml containerd reads the directory's *.crt files as one host: no
-    # fallback `server` entry without the proxy CA.
-    assert not (run.trust / "certs.d/ghcr.io/hosts.toml").exists()
 
 
 def test_vm_keeper_and_sandbox_give_the_jvm_the_same_trust_store(
@@ -323,7 +320,7 @@ def test_maven_settings_send_jcenter_lookups_to_central(
     assert mirror.findtext("url") == "https://repo.maven.apache.org/maven2/"
 
 
-def test_vm_is_configured_to_trust_the_trust_directory_before_kind_nodes_start(
+def test_vm_containers_get_the_vm_system_trust_before_kind_nodes_start(
     run_vm_keeper: RunVmKeeper,
 ) -> None:
     run = run_vm_keeper(machine_exists=True, kind_nodes=("zep-dev-hcs-node",))
@@ -334,16 +331,37 @@ def test_vm_is_configured_to_trust_the_trust_directory_before_kind_nodes_start(
         order("machine start vm") < order(configure) < order("start zep-dev-hcs-node")
     )
     assert (
-        f"cp {run.trust}/certs.d/ghcr.io/ca.crt"
+        f"cp {run.trust}/ca.crt"
         " /etc/pki/ca-trust/source/anchors/openshell-proxy.crt && update-ca-trust"
         in configure
     )
+    # Owned by the user running Podman, so a package in a container can replace its files.
+    assert (
+        "cp -a /etc/pki/ca-trust /etc/ssl/certs /var/lib/zep-dev/trust/"
+        " && chown -R $SUDO_UID:$SUDO_GID /var/lib/zep-dev/trust" in configure
+    )
+    # Overlays: a build step that upgrades ca-certificates writes into a discarded layer.
     for volume in (
         f"{run.trust}:{run.trust}:ro",
         f"{run.trust}/mavenrc:/root/.mavenrc:ro",
-        f"{run.trust}/certs.d:/etc/containerd/certs.d:ro",
+        "/var/lib/zep-dev/trust/ca-trust:/etc/pki/ca-trust:O",
+        "/var/lib/zep-dev/trust/certs:/etc/ssl/certs:O",
     ):
         assert f'"{volume}"' in run.vm_conf
+
+
+def test_podman_service_restarts_with_the_drop_in_before_kind_nodes_start(
+    run_vm_keeper: RunVmKeeper,
+) -> None:
+    run = run_vm_keeper(machine_exists=True, kind_nodes=("zep-dev-hcs-node",))
+    [configure] = [c for c in run.podman_calls if "containers.conf.d" in c]
+    order = run.podman_calls.index
+
+    assert (
+        order(configure)
+        < order("machine ssh vm systemctl --user stop podman.service")
+        < order("start zep-dev-hcs-node")
+    )
 
 
 def test_vm_keeper_without_a_trust_store_does_not_start_the_vm(

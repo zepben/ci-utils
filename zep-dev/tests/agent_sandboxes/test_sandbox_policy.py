@@ -22,7 +22,9 @@ def test_sandbox_policy_refuses_to_run_without_landlock() -> None:
 
 
 def test_hosts_given_a_credential_are_only_in_their_provider_profiles() -> None:
-    """The policy relays its hosts without TLS termination, where no placeholder can be replaced."""
+    """A policy endpoint has no access rules; listing a profile's host there too would give it
+    a second rule without the profile's read-only rules.
+    """
     policy = yaml.safe_load(sandbox_policy.render())
     relayed = {
         endpoint["host"]
@@ -37,3 +39,19 @@ def test_hosts_given_a_credential_are_only_in_their_provider_profiles() -> None:
         )["endpoints"]
     }
     assert relayed & credentialed == set()
+
+
+def test_sandbox_policy_terminates_tls_for_every_host() -> None:
+    """A relayed TLS connection is checked only by its address, so through one CDN address it
+    could reach any site that CDN serves.
+    """
+    policy = yaml.safe_load(sandbox_policy.render())
+    endpoints = [
+        endpoint
+        for rule in policy["network_policies"].values()
+        for endpoint in rule["endpoints"]
+    ]
+    assert endpoints
+    for endpoint in endpoints:
+        assert "tls" not in endpoint, endpoint["host"]
+        assert endpoint.get("protocol") != "tcp", endpoint["host"]

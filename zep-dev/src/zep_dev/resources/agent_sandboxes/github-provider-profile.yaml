@@ -56,9 +56,8 @@ endpoints:
       - allow: { method: HEAD, path: "**" }
       - allow: { method: OPTIONS, path: "**" }
       - allow: { method: POST, path: "/**/git-upload-pack" }
-  # GHCR: registry pulls are GET and HEAD. TLS-terminated for every client, so the VM and its
-  # containers trust the proxy CA (the VM keeper's trust directory); blobs come from
-  # pkg-containers.githubusercontent.com, which the Sandbox policy relays. containerd (the
+  # GHCR: registry pulls are GET and HEAD; blobs come from
+  # pkg-containers.githubusercontent.com, which the Sandbox policy allows. containerd (the
   # Kind nodes) asks for its token with POST /token when it has credentials; GHCR answers
   # 405 and containerd retries with GET /token, whose Authorization header carries the
   # credential. A 403 here would end the pull instead. Uploads and manifest PUTs stay denied.

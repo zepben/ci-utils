@@ -32,44 +32,43 @@ landlock:
 network_policies:
   container_registries:
     name: container-registries
-    # Relayed by hostname without TLS termination: no credentials here. ghcr.io carries one, so it is
-    # in the GitHub provider profile instead; its blobs come from pkg-containers, below.
+    # The proxy terminates TLS here, connects upstream by the endpoint's own name and refuses a request whose Host
+    # names another site, so an allowed CDN address reaches only its own host. No credentials here: ghcr.io
+    # carries one, so it is in the GitHub provider profile instead; its blobs come from pkg-containers, below.
     endpoints:
-      - {host: quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn01.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn02.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn03.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn04.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn05.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn06.quay.io, port: 443, protocol: tcp, tls: skip}
-      - {host: registry-1.docker.io, port: 443, protocol: tcp, tls: skip}
-      - {host: auth.docker.io, port: 443, protocol: tcp, tls: skip}
-      - {host: production.cloudfront.docker.com, port: 443, protocol: tcp, tls: skip}
-      - {host: production.cloudflare.docker.com, port: 443, protocol: tcp, tls: skip}
-      - {host: docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com, port: 443, protocol: tcp, tls: skip}
-      - {host: pkg-containers.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
+      - {host: quay.io, port: 443}
+      - {host: cdn.quay.io, port: 443}
+      - {host: cdn01.quay.io, port: 443}
+      - {host: cdn02.quay.io, port: 443}
+      - {host: cdn03.quay.io, port: 443}
+      - {host: cdn04.quay.io, port: 443}
+      - {host: cdn05.quay.io, port: 443}
+      - {host: cdn06.quay.io, port: 443}
+      - {host: registry-1.docker.io, port: 443}
+      - {host: auth.docker.io, port: 443}
+      - {host: production.cloudfront.docker.com, port: 443}
+      - {host: production.cloudflare.docker.com, port: 443}
+      - {host: docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com, port: 443}
+      - {host: pkg-containers.githubusercontent.com, port: 443}
     binaries: [{path: /**}]
   packages_and_tools:
     name: packages-and-tools
-    # No credentials here, so relayed by hostname without TLS termination: works for sandbox and VM clients,
-    # and Java validates real certificates with its own trust store (K6 tests this).
-    # Nexus carries one, so it is in the Nexus provider profile instead.
+    # Terminated as above. No credentials here: Nexus carries one, so it is in the Nexus provider profile instead.
     endpoints:
-      - {host: pypi.org, port: 443, protocol: tcp, tls: skip}
-      - {host: files.pythonhosted.org, port: 443, protocol: tcp, tls: skip}
-      - {host: cloudnative-pg.github.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cloudnative-pg.io, port: 443, protocol: tcp, tls: skip}
-      - {host: release-assets.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
-      - {host: objects.githubusercontent.com, port: 443, protocol: tcp, tls: skip}
-      - {host: codeload.github.com, port: 443, protocol: tcp, tls: skip}
-      - {host: repo.maven.apache.org, port: 443, protocol: tcp, tls: skip}
-      - {host: repo1.maven.org, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn.amazonlinux.com, port: 443, protocol: tcp, tls: skip}
-      - {host: get.helm.sh, port: 443, protocol: tcp, tls: skip}
-      - {host: releases.hashicorp.com, port: 443, protocol: tcp, tls: skip}
-      - {host: registry.terraform.io, port: 443, protocol: tcp, tls: skip}
-      - {host: kind.sigs.k8s.io, port: 443, protocol: tcp, tls: skip}
-      - {host: dl.k8s.io, port: 443, protocol: tcp, tls: skip}
-      - {host: cdn.dl.k8s.io, port: 443, protocol: tcp, tls: skip}
+      - {host: pypi.org, port: 443}
+      - {host: files.pythonhosted.org, port: 443}
+      - {host: cloudnative-pg.github.io, port: 443}
+      - {host: cloudnative-pg.io, port: 443}
+      - {host: release-assets.githubusercontent.com, port: 443}
+      - {host: objects.githubusercontent.com, port: 443}
+      - {host: codeload.github.com, port: 443}
+      - {host: repo.maven.apache.org, port: 443}
+      - {host: repo1.maven.org, port: 443}
+      - {host: cdn.amazonlinux.com, port: 443}
+      - {host: get.helm.sh, port: 443}
+      - {host: releases.hashicorp.com, port: 443}
+      - {host: registry.terraform.io, port: 443}
+      - {host: kind.sigs.k8s.io, port: 443}
+      - {host: dl.k8s.io, port: 443}
+      - {host: cdn.dl.k8s.io, port: 443}
     binaries: [{path: /**}]

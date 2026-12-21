@@ -89,6 +89,15 @@ def sandbox() -> None:
     " Git metadata. Repeatable; without a value, use the current repository",
 )
 @click.option(
+    "--mount",
+    "mounts",
+    multiple=True,
+    metavar="OUTER[:INNER]",
+    help="Mount a Host file or directory read-only, in addition to the mounts: of"
+    " zep-dev/sandboxes.yaml in $XDG_CONFIG_HOME (~/.config); repeatable."
+    " ~ in INNER is the Sandbox's HOME; without INNER, the same path relative to HOME",
+)
+@click.option(
     "--enter",
     is_flag=True,
     help="Open a shell in the Sandbox once everything succeeded",
@@ -112,6 +121,7 @@ def create_command(
     clone_paths: tuple[Path, ...],
     bind_paths: tuple[Path, ...],
     worktree_paths: tuple[Path, ...],
+    mounts: tuple[str, ...],
     enter: bool,
     vm_memory: VmMemory,
     image: str,
@@ -121,6 +131,7 @@ def create_command(
         clone_paths,
         bind_paths=bind_paths,
         worktree_paths=worktree_paths,
+        mounts=mounts,
         vm_memory=vm_memory,
         image=image,
         enter=enter,

@@ -62,6 +62,14 @@ def maven_settings(isolated_home: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def sandboxes_config(isolated_home: Path) -> Path:
+    """Where the Developer's sandboxes.yaml goes; tests write it."""
+    path = isolated_home / ".config/zep-dev/sandboxes.yaml"
+    path.parent.mkdir(parents=True)
+    return path
+
+
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
     """Code under test runs git too, and must not read the Developer's config."""

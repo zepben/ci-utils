@@ -48,6 +48,7 @@ def create(
     *clone_paths: Path,
     binds: tuple[Path, ...] = (),
     worktrees: tuple[Path, ...] = (),
+    mounts: tuple[str, ...] = (),
     name: SandboxName = HCS,
     enter: bool = False,
     progress: lifecycle.Progress = ignore,
@@ -57,6 +58,7 @@ def create(
         clone_paths,
         bind_paths=binds,
         worktree_paths=worktrees,
+        mounts=mounts,
         vm_memory=VmMemory(gib=8),
         image=IMAGE.ref,
         enter=enter,
@@ -921,3 +923,36 @@ def test_destroy_retries_partial_worktree_cleanup_after_sandbox_deletion(
     lifecycle.destroy(HCS, discard=True, progress=ignore)
     assert fake_openshell.operations().count("delete") == 1
     assert not second.directory.exists()
+
+
+def test_create_mounts_the_standard_and_ad_hoc_mounts_read_only(
+    fake_openshell: FakeOpenShell, isolated_home: Path, sandboxes_config: Path
+) -> None:
+    fake_openshell.providers |= OURS
+    for name in ("scripts", "notes"):
+        (isolated_home / name).mkdir()
+    sandboxes_config.write_text("mounts: [~/scripts]\n")
+    messages: list[str] = []
+
+    create(mounts=("~/notes",), progress=messages.append)
+
+    assert {
+        (mount.source, str(mount.target))
+        for mount in fake_openshell.created[HCS].mounts
+    } == {
+        (isolated_home / "scripts", "/home/dev/scripts"),
+        (isolated_home / "notes", "/home/dev/notes"),
+    }
+    assert (
+        f"    mounting {isolated_home / 'notes'} read-only at /home/dev/notes"
+        in messages
+    )
+
+
+def test_create_refuses_a_bad_mount_before_creating_anything(
+    fake_openshell: FakeOpenShell, sandboxes_config: Path
+) -> None:
+    sandboxes_config.write_text("mounts: [~/missing]\n")
+    with pytest.raises(ZepDevError, match="Cannot mount"):
+        create()
+    assert "create" not in fake_openshell.operations()

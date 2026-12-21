@@ -1,4 +1,4 @@
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from pydantic import ValidationError
@@ -6,15 +6,20 @@ from pydantic import ValidationError
 from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes.spec import (
     SANDBOX_ENVIRONMENT,
+    Mount,
     SandboxImage,
+    SandboxPath,
     SandboxSpec,
     VmFailed,
     VmMemory,
     VmReady,
     VmStarting,
     VmStartupStatus,
+    check_mount_targets,
+    parse_mount,
     sandbox_host_paths,
     sandbox_name,
+    sandboxes_config_path,
     vm_startup_status,
 )
 
@@ -132,3 +137,120 @@ def test_a_relative_xdg_state_home_is_refused() -> None:
         sandbox_host_paths(
             {"HOME": "/home/u", "XDG_STATE_HOME": "state"}, sandbox_name("hcs")
         )
+
+
+def test_sandboxes_yaml_lies_under_xdg_config_home() -> None:
+    assert sandboxes_config_path({"HOME": "/h", "XDG_CONFIG_HOME": "/c"}) == Path(
+        "/c/zep-dev/sandboxes.yaml"
+    )
+    assert sandboxes_config_path({"HOME": "/h"}) == Path(
+        "/h/.config/zep-dev/sandboxes.yaml"
+    )
+
+
+def test_a_relative_xdg_config_home_is_refused() -> None:
+    with pytest.raises(ValueError, match="XDG_CONFIG_HOME must be an absolute path"):
+        sandboxes_config_path({"HOME": "/h", "XDG_CONFIG_HOME": "config"})
+
+
+HOST_HOME = Path("/home/will")
+
+
+def parsed(entry: str, cwd: Path | None = HOST_HOME / "work/hcs") -> Mount:
+    return parse_mount(entry, HOST_HOME, cwd)
+
+
+def at(path: str) -> SandboxPath:
+    return SandboxPath(PurePosixPath(path))
+
+
+def test_a_mount_without_a_sandbox_path_keeps_its_path_relative_to_home() -> None:
+    assert parsed("~/scripts") == Mount(HOST_HOME / "scripts", at("/home/dev/scripts"))
+
+
+@pytest.mark.parametrize(
+    "inner", ["~/.bashrc.d/will.sh", "/home/dev/.bashrc.d/will.sh"]
+)
+def test_tilde_in_a_sandbox_path_is_the_sandboxs_home(inner: str) -> None:
+    mount = parsed(f"~/scripts/bashrc:{inner}")
+    assert mount == Mount(
+        HOST_HOME / "scripts/bashrc", at("/home/dev/.bashrc.d/will.sh")
+    )
+
+
+def test_a_relative_host_path_is_relative_to_the_current_directory() -> None:
+    assert parsed("../notes") == Mount(
+        HOST_HOME / "work/notes", at("/home/dev/work/notes")
+    )
+
+
+def test_a_relative_host_path_is_refused_without_a_current_directory() -> None:
+    with pytest.raises(ValueError, match="must be absolute or start with ~/"):
+        parsed("notes", cwd=None)
+
+
+def test_a_mount_outside_the_host_home_needs_a_sandbox_path() -> None:
+    with pytest.raises(ValueError, match="give its Sandbox path"):
+        parsed("/etc/hosts")
+    assert parsed("/etc/hosts:~/hosts").target == at("/home/dev/hosts")
+
+
+@pytest.mark.parametrize("inner", ["notes", "~", "/etc/x", "~/../x", "/home/devx/a"])
+def test_a_sandbox_path_must_be_inside_the_sandboxs_home(inner: str) -> None:
+    with pytest.raises(ValueError, match="Sandbox path"):
+        parsed(f"~/x:{inner}")
+
+
+def test_a_mount_takes_no_options() -> None:
+    with pytest.raises(ValueError, match="always read-only"):
+        parsed("~/x:~/x:rw")
+
+
+def test_a_host_path_must_be_absolute() -> None:
+    with pytest.raises(ValueError, match="must be absolute"):
+        Mount(Path("scripts"), at("/home/dev/scripts"))
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "~/git",
+        "~/git/hcs",
+        "~/.local",
+        "~/.local/state/zep-dev/vm.log",
+        "~/.config",
+        "~/.config/containers/registries.conf",
+        "~/.m2",
+        "~/.m2/settings.xml",
+        "~/.npmrc",
+    ],
+)
+def test_a_mount_must_not_overlap_what_zep_dev_writes(inner: str) -> None:
+    with pytest.raises(ValueError, match="which zep-dev writes"):
+        parsed(f"~/x:{inner}")
+
+
+@pytest.mark.parametrize(
+    "inner", ["~/.m2/repository", "~/.config/gh", "~/.local/bin", "~/.npmrc.d"]
+)
+def test_a_mount_beside_what_zep_dev_writes_is_allowed(inner: str) -> None:
+    parsed(f"~/x:{inner}")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("~/scripts", "~/a:~/scripts"),
+        ("~/scripts", "~/a:~/scripts/x"),
+        ("~/scripts/x", "~/scripts"),
+    ],
+)
+def test_mounts_must_not_overlap_each_other(first: str, second: str) -> None:
+    with pytest.raises(ValueError, match="overlap"):
+        check_mount_targets([parsed(first), parsed(second)])
+
+
+def test_mounts_side_by_side_are_allowed() -> None:
+    check_mount_targets(
+        [parsed("~/scripts"), parsed("~/scripts/bashrc:~/.bashrc.d/w.sh")]
+    )

@@ -19,6 +19,7 @@ from zep_dev.agent_sandboxes import (
     worktrees,
 )
 from zep_dev.agent_sandboxes.host_files import write_private_file
+from zep_dev.agent_sandboxes.mounts import select_mounts
 from zep_dev.agent_sandboxes.openshell import Gateway, OpenShellSandbox, SandboxReport
 from zep_dev.agent_sandboxes.providers import PROVIDER_KINDS, NewProvider
 from zep_dev.agent_sandboxes.repositories import HostRepository
@@ -27,6 +28,7 @@ from zep_dev.agent_sandboxes.spec import (
     SANDBOX_HOME,
     VM_LOG,
     Bind,
+    Mount,
     RepositorySelection,
     SandboxHostPaths,
     SandboxName,
@@ -59,6 +61,7 @@ class CreationPlan:
     clones: tuple[HostRepository, ...]
     binds: tuple[Bind, ...]
     worktree_plans: tuple[worktrees.WorktreePlan, ...]
+    mounts: tuple[Mount, ...]
     providers: tuple[str, ...]
     missing_providers: tuple[NewProvider, ...]
     paths: SandboxHostPaths
@@ -80,6 +83,7 @@ def create(
     *,
     bind_paths: Sequence[Path] = (),
     worktree_paths: Sequence[Path] = (),
+    mounts: Sequence[str] = (),
     vm_memory: VmMemory,
     image: str,
     enter: bool,
@@ -93,6 +97,7 @@ def create(
         clone_paths,
         bind_paths=bind_paths,
         worktree_paths=worktree_paths,
+        mounts=mounts,
         vm_memory=vm_memory,
         image=image,
     )
@@ -124,6 +129,7 @@ def preflight(
     *,
     bind_paths: Sequence[Path] = (),
     worktree_paths: Sequence[Path] = (),
+    mounts: Sequence[str] = (),
     vm_memory: VmMemory,
     image: str,
 ) -> CreationPlan:
@@ -141,6 +147,7 @@ def preflight(
     clones, binds = repositories.resolve_selection(
         paths, clone_paths, bind_paths, tuple(item.worktree for item in plans)
     )
+    selected_mounts = select_mounts(paths, os.environ, mounts, Path.cwd())
     spec = SandboxSpec(
         name=name,
         vm_memory=vm_memory,
@@ -154,6 +161,7 @@ def preflight(
         clones,
         binds,
         plans,
+        selected_mounts,
         (*ours.values(), *(p for p in existing if not p.startswith(RESERVED_PREFIX))),
         providers.new_providers(missing),
         paths,
@@ -177,11 +185,14 @@ def create_sandbox(gateway: Gateway, plan: CreationPlan, progress: Progress) -> 
         policy = Path(directory) / "policy.yaml"
         policy.write_text(sandbox_policy.render(plan.worktrees))
         progress("  creating the OpenShell sandbox")
+        for mount in plan.mounts:
+            progress(f"    mounting {mount.source} read-only at {mount.target}")
         openshell.create_sandbox(
             gateway,
             plan.spec,
             binds=plan.binds,
             worktrees=plan.worktrees,
+            mounts=plan.mounts,
             policy=policy,
             providers=plan.providers,
             cpus=os.cpu_count() or 1,

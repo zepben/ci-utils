@@ -14,7 +14,10 @@ from tests.support.openshell import IMAGE
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
     JAVA_TRUST_OPTIONS,
+    SANDBOX_HOME,
     TRUST_DIR,
+    Mount,
+    SandboxPath,
     SandboxSpec,
     sandbox_name,
 )
@@ -399,3 +402,15 @@ def test_vm_shares_each_worktree_common_directory_at_its_host_path(
         assert f"--volume {directory}:{directory}" in init
     assert "machine ssh vm stat -- /home/dev/git/one/." in run.podman_calls
     assert run.status == "ready"
+
+
+def test_no_mount_can_cover_what_the_vm_keeper_writes(
+    run_vm_keeper: RunVmKeeper,
+) -> None:
+    run = run_vm_keeper(machine_exists=False)
+    written = list(run.home.rglob("*"))
+    assert written
+    for path in written:
+        target = SandboxPath(SANDBOX_HOME / path.relative_to(run.home))
+        with pytest.raises(ValueError, match="which zep-dev writes"):
+            Mount(Path("/host/x"), target)

@@ -22,6 +22,7 @@ from zep_dev.agent_sandboxes.spec import (
     VM_MEMORY_DIR,
     VM_STATUS_FILE,
     Bind,
+    Mount,
     SandboxName,
     SandboxPath,
     SandboxSpec,
@@ -144,22 +145,31 @@ class _ProviderList(_Response):
 
 
 def driver_config(
-    spec: SandboxSpec, binds: Sequence[Bind] = (), worktrees: Sequence[Worktree] = ()
+    spec: SandboxSpec,
+    binds: Sequence[Bind] = (),
+    worktrees: Sequence[Worktree] = (),
+    mounts: Sequence[Mount] = (),
 ) -> DriverConfig:
-    """The VM memory tmpfs, writable working trees and shared Git metadata."""
+    """The VM memory tmpfs, writable working trees, shared Git metadata and read-only Mounts."""
     memory = TmpfsMount(
         target=str(VM_MEMORY_DIR), size_bytes=spec.vm_memory.tmpfs_bytes
     )
-    mounts = [
+    writable = [
         BindMount(source=str(bind.source), target=str(bind.target)) for bind in binds
     ]
     for tree in worktrees:
         # A linked worktree's .git file names the Host administrative directory absolutely.
-        mounts.append(BindMount(source=str(tree.directory), target=str(tree.target)))
-        mounts.append(
+        writable.append(BindMount(source=str(tree.directory), target=str(tree.target)))
+        writable.append(
             BindMount(source=str(tree.common_dir), target=str(tree.common_dir))
         )
-    return DriverConfig(podman=PodmanDriverConfig(mounts=[memory, *mounts]))
+    read_only = [
+        BindMount(source=str(mount.source), target=str(mount.target), read_only=True)
+        for mount in mounts
+    ]
+    return DriverConfig(
+        podman=PodmanDriverConfig(mounts=[memory, *writable, *read_only])
+    )
 
 
 def create_arguments(
@@ -169,6 +179,7 @@ def create_arguments(
     policy: Path,
     binds: Sequence[Bind] = (),
     worktrees: Sequence[Worktree] = (),
+    mounts: Sequence[Mount] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> list[str]:
@@ -195,7 +206,7 @@ def create_arguments(
             for argument in ("--env", f"{name}={value}")
         ),
         "--driver-config-json",
-        driver_config(spec, binds, worktrees).model_dump_json(),
+        driver_config(spec, binds, worktrees, mounts).model_dump_json(),
         "--detach",
         "--",
         "sh",
@@ -296,6 +307,7 @@ def create_sandbox(
     policy: Path,
     binds: Sequence[Bind] = (),
     worktrees: Sequence[Worktree] = (),
+    mounts: Sequence[Mount] = (),
     providers: Sequence[str],
     cpus: int,
 ) -> None:
@@ -305,17 +317,19 @@ def create_sandbox(
         policy=policy,
         binds=binds,
         worktrees=worktrees,
+        mounts=mounts,
         providers=providers,
         cpus=cpus,
     )
     try:
         run_quiet(*arguments)
     except ZepDevError as error:
-        # OpenShell 0.1.12 reports the missing driver setting during create --detach.
-        if (binds or worktrees) and "enable_bind_mounts = true" in str(error):
+        # OpenShell 0.1.12 reports the missing driver setting during create --detach, and only
+        # when bind mounts were requested.
+        if "enable_bind_mounts = true" in str(error):
             raise ZepDevError(
-                "The running OpenShell gateway does not allow Binds or Worktrees. Stop the zep-dev"
-                " gateway when idle, then retry to load the updated configuration."
+                "The running OpenShell gateway does not allow Binds, Worktrees or Mounts."
+                " Stop the zep-dev gateway when idle, then retry to load the updated configuration."
             ) from error
         raise
 

@@ -20,6 +20,7 @@ from zep_dev.agent_sandboxes.openshell import (
 from zep_dev.agent_sandboxes.resources import resource
 from zep_dev.agent_sandboxes.spec import (
     Bind,
+    Mount,
     SandboxPath,
     SandboxSpec,
     VmFailed,
@@ -442,6 +443,31 @@ def test_each_bind_mounts_the_whole_working_tree_writable_beside_clones() -> Non
         }
         for bind in binds
     ]
+
+
+def test_each_mount_is_mounted_read_only_after_the_binds() -> None:
+    mount = Mount(
+        Path("/host/home/scripts"), SandboxPath(PurePosixPath("/home/dev/scripts"))
+    )
+    args = create_arguments(
+        GATEWAY,
+        SPEC,
+        binds=(Bind(Path("/host/hcs")),),
+        mounts=(mount,),
+        policy=Path("policy.yaml"),
+        providers=(),
+        cpus=2,
+    )
+    config = json.loads(option_value(args, "--driver-config-json"))
+    _, _, mounted = config["podman"]["mounts"]
+    assert mounted == {
+        "type": "bind",
+        "source": "/host/home/scripts",
+        "target": "/home/dev/scripts",
+        "read_only": True,
+        "selinux_label": "shared",
+    }
+    assert args[-1] == "/home/dev/git/hcs/."
 
 
 def test_running_gateway_without_bind_support_explains_how_to_reload_it(

@@ -1,9 +1,10 @@
 """The Sandbox spec, the Sandbox's fixed layout and environment, and the VM's status. No I/O."""
 
+import posixpath
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Annotated, NewType, Self
 from uuid import UUID
 
@@ -78,6 +79,17 @@ SANDBOX_ENVIRONMENT = {
 }
 # Each Sandbox repository lives at REPOSITORIES_DIR/<name>.
 REPOSITORIES_DIR = SandboxPath(SANDBOX_HOME / "git")
+# The VM keeper writes these at every start.
+CONTAINERS_CONFIG_DIR = SandboxPath(SANDBOX_HOME / ".config/containers")
+MAVEN_SETTINGS = SandboxPath(SANDBOX_HOME / ".m2/settings.xml")
+NPMRC = SandboxPath(SANDBOX_HOME / ".npmrc")
+_ZEP_DEV_WRITES = (
+    REPOSITORIES_DIR,
+    STATE_DIR,
+    CONTAINERS_CONFIG_DIR,
+    MAVEN_SETTINGS,
+    NPMRC,
+)
 
 
 @dataclass(frozen=True)
@@ -123,6 +135,86 @@ class Worktree(BaseModel):
         return f"zep-dev:{self.sandbox}:{self.ownership_id}"
 
 
+def overlaps(a: PurePath, b: PurePath) -> bool:
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+@dataclass(frozen=True)
+class Mount:
+    """A Host file or directory mounted read-only in the Sandbox. Only Binds are writable."""
+
+    source: Path
+    target: SandboxPath
+
+    def __post_init__(self) -> None:
+        if not self.source.is_absolute():
+            raise ValueError(f"its Host path {self.source} must be absolute")
+        if (
+            not self.target.is_relative_to(SANDBOX_HOME)
+            or self.target == SANDBOX_HOME
+            or ".." in self.target.parts
+        ):
+            raise ValueError(
+                f"its Sandbox path {self.target} must be inside {SANDBOX_HOME}"
+            )
+        for written in _ZEP_DEV_WRITES:
+            if overlaps(self.target, written):
+                raise ValueError(
+                    f"its Sandbox path {self.target} overlaps {written}, which zep-dev writes"
+                )
+
+
+def check_mount_targets(mounts: Sequence[Mount]) -> None:
+    """No Mount covers another, so the order Podman mounts them in never matters."""
+    for index, mount in enumerate(mounts):
+        for other in mounts[:index]:
+            if overlaps(mount.target, other.target):
+                raise ValueError(f"Mounts at {other.target} and {mount.target} overlap")
+
+
+def parse_mount(entry: str, host_home: Path, cwd: Path | None) -> Mount:
+    """OUTER[:INNER]. `~` is the Host's HOME in OUTER and the Sandbox's in INNER.
+
+    Without INNER, the Sandbox path is OUTER's path relative to the Host's HOME as written, not
+    with symlinks followed: `~/scripts/bashrc` stays at `~/scripts/bashrc`. Entries from
+    sandboxes.yaml have no cwd, so OUTER must be absolute or start with `~`.
+    """
+    outer, *rest = entry.split(":")
+    if len(rest) > 1:
+        raise ValueError(
+            "Mounts are always read-only and take no options;"
+            " --bind mounts a working tree read-write"
+        )
+    expanded = _expand(outer, str(host_home))
+    if expanded is not None:
+        source = Path(posixpath.normpath(expanded))
+    elif cwd is not None and outer:
+        source = Path(posixpath.normpath(cwd / outer))
+    else:
+        raise ValueError(f"its Host path {outer!r} must be absolute or start with ~/")
+    if not rest:
+        if not source.is_relative_to(host_home):
+            raise ValueError(
+                f"{source} is outside {host_home}; give its Sandbox path: {outer}:~/PATH"
+            )
+        return Mount(source, SandboxPath(SANDBOX_HOME / source.relative_to(host_home)))
+    target = _expand(rest[0], str(SANDBOX_HOME))
+    if target is None:
+        raise ValueError(
+            f"its Sandbox path {rest[0]!r} must be absolute or start with ~/"
+        )
+    return Mount(source, SandboxPath(PurePosixPath(posixpath.normpath(target))))
+
+
+def _expand(text: str, home: str) -> str | None:
+    """An absolute path, or one under home for `~` and `~/...`; None for anything else."""
+    if text == "~":
+        return home
+    if text.startswith("~/"):
+        return f"{home}/{text.removeprefix('~/')}"
+    return text if text.startswith("/") else None
+
+
 class RepositorySelection(BaseModel):
     """The Host's recovery destinations, borrowed working trees and owned Worktrees."""
 
@@ -154,14 +246,25 @@ class SandboxHostPaths:
         return self.directory / "repositories"
 
 
+def _xdg_directory(environ: Mapping[str, str], variable: str, default: str) -> Path:
+    configured = environ.get(variable)
+    directory = Path(configured) if configured else Path(environ["HOME"]) / default
+    if not directory.is_absolute():
+        raise ValueError(f"{variable} must be an absolute path")
+    return directory
+
+
 def sandboxes_directory(environ: Mapping[str, str]) -> Path:
-    configured = environ.get("XDG_STATE_HOME")
-    state_home = (
-        Path(configured) if configured else Path(environ["HOME"]) / ".local/state"
+    return (
+        _xdg_directory(environ, "XDG_STATE_HOME", ".local/state") / "zep-dev/sandboxes"
     )
-    if not state_home.is_absolute():
-        raise ValueError("XDG_STATE_HOME must be an absolute path")
-    return state_home / "zep-dev/sandboxes"
+
+
+def sandboxes_config_path(environ: Mapping[str, str]) -> Path:
+    """The Developer's sandboxes.yaml, which lists the standard Mounts."""
+    return (
+        _xdg_directory(environ, "XDG_CONFIG_HOME", ".config") / "zep-dev/sandboxes.yaml"
+    )
 
 
 def sandbox_host_paths(
